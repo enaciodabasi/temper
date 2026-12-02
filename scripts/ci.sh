@@ -8,12 +8,11 @@ versions="$root/docker/versions.env"
 dev_image=${TEMPER_DEV_IMAGE:-temper-dev}
 image=${TEMPER_IMAGE:-temper}
 
-# Prints "ok" or "FAIL" for one tool. Its first dotted number must equal `want` or start with
-# `want.`, so a major-only pin such as 23 accepts 23.1.6.
+# Prints "ok" or "FAIL" for one tool. The first dotted number in `text` must equal `want` or
+# start with `want.`, so a major-only pin such as 23 accepts 23.1.6.
 check() {
-    local label=$1 want=$2 got
-    shift 2
-    got=$("$@" 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1) || true
+    local label=$1 want=$2 text=$3 got
+    got=$(grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' <<<"$text" | head -n 1) || true
     if [[ -n $got && ($got == "$want" || $got == "$want".*) ]]; then
         echo "ok   $label $got"
     else
@@ -22,19 +21,27 @@ check() {
     fi
 }
 
-# Runs inside the container, with versions.env loaded into the environment.
+# Compares the versions `temper doctor` reports in the final image with versions.env. Doctor
+# itself exits 3, which stops this script, when a tool is missing.
 versions_check() {
+    local report
+    report=$(docker run --rm "$image" bash -c \
+        'mkdir /tmp/p && echo "project(p)" >/tmp/p/CMakeLists.txt && temper -C /tmp/p doctor')
+    echo "$report"
+    # shellcheck source=../docker/versions.env
+    . "$versions"
+    tool() { awk -v t="$1" '$1 == t' <<<"$report"; }
     fail=0
-    check clang "$LLVM_VERSION" clang --version
-    check clang-tidy "$LLVM_VERSION" clang-tidy --version
-    check llvm-profdata "$LLVM_VERSION" llvm-profdata --version
-    check llvm-cov "$LLVM_VERSION" llvm-cov --version
-    check gcc "$GCC_VERSION" gcc --version
-    check g++ "$GCC_VERSION" g++ --version
-    check cmake "$CMAKE_VERSION" cmake --version
-    check ninja "$NINJA_VERSION" ninja --version
-    check cppcheck "$CPPCHECK_VERSION" cppcheck --version
-    check rustc "$RUST_VERSION" rustc --version
+    check clang "$LLVM_VERSION" "$(tool clang)"
+    check clang-tidy "$LLVM_VERSION" "$(tool clang-tidy)"
+    check llvm-profdata "$LLVM_VERSION" "$(tool llvm-profdata)"
+    check llvm-cov "$LLVM_VERSION" "$(tool llvm-cov)"
+    check gcc "$GCC_VERSION" "$(tool gcc)"
+    check g++ "$GCC_VERSION" "$(tool g++)"
+    check cmake "$CMAKE_VERSION" "$(tool cmake)"
+    check ninja "$NINJA_VERSION" "$(tool ninja)"
+    check cppcheck "$CPPCHECK_VERSION" "$(tool cppcheck)"
+    check rustc "$RUST_VERSION" "$(in_dev rustc --version)"
     return "$fail"
 }
 
@@ -56,9 +63,7 @@ main() {
 
     "${build[@]}" --target dev -t "$dev_image" >/dev/null
     "${build[@]}" -t "$image" >/dev/null
-    docker run --rm "$image" temper --version
-
-    in_dev bash -c "$(declare -f check versions_check); versions_check"
+    versions_check
     in_dev cargo fmt --check
     in_dev cargo clippy --locked --all-targets -- -D warnings
     in_dev cargo test --locked

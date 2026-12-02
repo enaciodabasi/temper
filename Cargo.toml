@@ -13,6 +13,8 @@ test-util = []
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+regex = "1"
+serde_json = "1"
 thiserror = "2"
 toml = "0.9"
 

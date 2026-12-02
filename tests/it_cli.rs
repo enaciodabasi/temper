@@ -31,11 +31,18 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// A temp dir holding a CMakeLists.txt, which every subcommand requires (R8).
+fn project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("CMakeLists.txt"), "project(x)\n").unwrap();
+    dir
+}
+
 // AC1 (R1): one binary with the four subcommands; anything else is a usage error.
 #[test]
 fn ac1_r1_four_subcommands_exist() {
     for cmd in ["doctor", "static", "dynamic", "bench"] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project();
         let out = temper(dir.path(), &[cmd]);
         assert_eq!(out.status.code(), Some(0), "{cmd}: {}", stderr(&out));
     }
@@ -59,12 +66,12 @@ fn ac2_ac7_r2_r34_default_out_dir_only_under_dot_temper() {
 // AC2 (R2) and AC7 (R34): `--out` moves the output dir and leaves the project untouched.
 #[test]
 fn ac2_ac7_r2_r34_out_flag_overrides_output_dir() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project();
     let elsewhere = tempfile::tempdir().unwrap();
     let target = elsewhere.path().join("results");
     let out = temper(dir.path(), &["static", "--out", target.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(entries(dir.path()).is_empty());
+    assert_eq!(entries(dir.path()), ["CMakeLists.txt"]);
     assert_eq!(
         fs::read_to_string(target.join(".gitignore"))
             .unwrap()
@@ -76,7 +83,7 @@ fn ac2_ac7_r2_r34_out_flag_overrides_output_dir() {
 // AC7 (R34): a relative `--out` resolves against `-C DIR`.
 #[test]
 fn ac7_r34_relative_out_resolves_against_root() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project();
     let out = temper(dir.path(), &["bench", "--out", "results"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(dir.path().join("results/.gitignore").is_file());
@@ -115,6 +122,8 @@ threshold_pct = 3.5
 cpu = 2
 "#;
     fs::write(dir.path().join("temper.toml"), toml).unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/CMakeLists.txt"), "project(x)\n").unwrap();
     let out = temper(dir.path(), &["doctor"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
@@ -191,6 +200,7 @@ fn ac4_r4_usage_and_environment_exit_codes() {
     );
 
     // The output dir cannot be created below a regular file.
+    fs::write(dir.path().join("CMakeLists.txt"), "project(x)\n").unwrap();
     let file = dir.path().join("file");
     fs::write(&file, "").unwrap();
     let blocked = file.join("out");
