@@ -1,0 +1,192 @@
+# temper
+
+Static analysis, sanitizers, coverage, and benchmarks for CMake C++ projects (C++23 and earlier),
+in one CLI binary (GPL-3.0-only).
+
+- **`doctor`**: inspect the project, compilers, C++ standard, and installed tools.
+- **`static`**: run `clang-tidy`, `cppcheck`, and optional `gcc-analyzer`, normalize and
+  fingerprint findings, apply `.temper/baseline.json`, and emit SARIF 2.1.0 + JSON/Markdown reports.
+- **`dynamic`**: build and run CTest under `asan-ubsan`, `tsan`, and `coverage` (LLVM source-based
+  coverage), classify sanitizer logs, and gate on defects or minimum line coverage.
+- **`bench`**: discover and run Google Benchmark executables, probe CPU noise, optionally pin to a
+  CPU, and compare `--base REF` against the working tree or `--head REF` in temporary git worktrees
+  using a two-sided Mann-Whitney U test.
+
+> **Security note:** `temper` invokes your project's CMake configure, build, test suite, and
+> benchmark binaries directly. It does **not** sandbox project code. Run untrusted projects inside
+> a container or isolated CI runner.
+
+## Installation
+
+### From source (Rust 1.85+)
+
+```sh
+cargo install --path .
+```
+
+Host installs need the C++ tools you plan to use (`cmake`, `ninja`, `clang-tidy`, `cppcheck`,
+`clang++`/`g++`, `llvm-profdata`, `llvm-cov`, `git`, and optionally `taskset`).
+
+### Docker image (recommended)
+
+`docker/Dockerfile` builds a self-contained Ubuntu 24.04 image with pinned LLVM 23, GCC 15,
+CMake 4.5, Ninja, cppcheck, and `temper` preinstalled:
+
+```sh
+docker build -f docker/Dockerfile -t temper .
+docker run --rm --security-opt seccomp=unconfined \
+  -v "$PWD:/src:ro" -v "$PWD/.temper/out:/out" \
+  temper temper -C /src --out /out doctor
+```
+
+`--security-opt seccomp=unconfined` is needed when running the `tsan` profile.
+
+## Quick start
+
+```sh
+temper doctor
+temper static --update-baseline
+temper static
+temper dynamic --profiles asan-ubsan,tsan,coverage
+temper bench
+temper bench --base main
+```
+
+All outputs stay under `.temper/out/` (ignored via `.temper/out/.gitignore`), except
+`.temper/baseline.json` (committed) and temporary git worktrees removed before exit.
+
+## Subcommands
+
+Global flags (accepted before or after the subcommand):
+
+- `-C DIR` — project root (default: `.`)
+- `--out DIR` — output directory (default: `<DIR>/.temper/out`)
+- `--jobs N` — parallel jobs (default: available CPUs)
+- `--config FILE` — configuration file (default: `<DIR>/temper.toml`)
+- `-v` / `--verbose` — increase verbosity
+
+### `temper doctor`
+
+Checks for `CMakeLists.txt`, detects the project C++ standard, and probes all supported tools and
+compilers.
+
+```sh
+temper -C path/to/project doctor
+```
+
+### `temper static`
+
+Builds the `static` profile, rewrites `compile_commands.json` for Clang if needed, runs the
+selected analyzers, applies `.temper/baseline.json`, and writes `<out>/static/findings.sarif`,
+`<out>/static/report.json`, and `<out>/static/report.md`.
+
+```sh
+temper static --tools clang-tidy,cppcheck,gcc-analyzer --fail-on warning
+temper static --update-baseline
+```
+
+### `temper dynamic`
+
+Builds and runs CTest for each selected profile (`asan-ubsan`, `tsan`, `coverage`), parses
+sanitizer reports and JUnit XML, computes LLVM line/function coverage, and writes
+`<out>/dynamic/findings.sarif`, `<out>/dynamic/report.json`, and `<out>/dynamic/report.md`.
+
+```sh
+temper dynamic --profiles asan-ubsan,tsan,coverage
+```
+
+### `temper bench`
+
+Builds the `bench` (`Release`) profile, discovers Google Benchmark executables via the CMake File
+API (or uses `bench.targets`), probes CPU governor/boost/load, and writes `<out>/bench/report.json`
+and `<out>/bench/report.md`.
+
+- Without `--base`: runs the head side once and reports median and CV per benchmark (no gate).
+- With `--base REF`: checks out `REF` (and optional `--head REF`) in detached worktrees, runs
+  alternating rounds, computes two-sided Mann-Whitney U p-values, lists added/removed benchmarks
+  without gating on them, and fails the gate on any regression.
+
+```sh
+temper bench --filter BM_Sum
+temper bench --base HEAD~1 --head HEAD --filter BM_Sum
+```
+
+## Configuration (`temper.toml`)
+
+Every section and key is optional; missing keys use the defaults shown below. Unknown keys or
+invalid values exit with code `2` and cite `temper.toml:LINE`.
+
+```toml
+[project]
+# source_dir = "."          # relative to project root
+# preset = ""               # CMake configure preset
+# toolchain_file = ""       # CMake toolchain file (e.g. vcpkg.cmake)
+cmake_args = []             # extra arguments passed to cmake configure
+# generator = "Ninja"       # defaults to Ninja when available
+
+[static]
+tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer"
+exclude = []                         # glob patterns relative to project root
+fail_on = "warning"                  # "note" | "warning" | "error"
+# clang_tidy_checks = ""             # overrides default checks
+
+[dynamic]
+profiles = ["asan-ubsan", "tsan"]    # also supports "coverage"
+ctest_args = []                      # extra arguments passed to ctest
+test_timeout_s = 300                 # per-test timeout in seconds
+# min_line_coverage = 80.0           # optional percentage gate (0..=100)
+
+[bench]
+targets = []                # empty = auto-discover executables linking benchmark
+repetitions = 10            # --benchmark_repetitions per round
+rounds = 3                  # alternating rounds for --base comparison
+alpha = 0.05                # Mann-Whitney U significance level
+threshold_pct = 5.0         # minimum relative delta (%) to classify
+# cpu = 0                   # optional CPU index for taskset -c pinning
+```
+
+## Baseline workflow
+
+1. Generate the baseline on a known-good commit: `temper static --update-baseline`.
+2. Commit `.temper/baseline.json`.
+3. Subsequent `temper static` runs ignore baselined fingerprints and fail only on new findings at
+   or above `fail_on`.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Pass (no gating findings, regressions, or coverage failures) |
+| `1` | Gate failed (new static/dynamic findings, coverage below threshold, or benchmark regression) |
+| `2` | Usage or configuration error (bad CLI flags, missing `CMakeLists.txt`, invalid `temper.toml`) |
+| `3` | Environment, tool, or build error (missing tool, CMake failure, missing flags, analyzer crash) |
+| `130` | Interrupted by `SIGINT` / `SIGTERM` after cleaning up child processes and temporary worktrees |
+
+## GitHub Actions example
+
+```yaml
+name: temper
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container:
+      image: temper:latest
+      options: --security-opt seccomp=unconfined
+    steps:
+      - uses: actions/checkout@v4
+      - run: temper doctor
+      - run: temper static
+      - run: temper dynamic --profiles asan-ubsan,tsan,coverage
+```
+
+When `GITHUB_STEP_SUMMARY` is set, `temper` appends `report.md` to it automatically.
+
+## Known limits
+
+- Coverage uses LLVM source-based coverage (`clang` + `llvm-profdata` + `llvm-cov`); GCC/gcovr is
+  out of scope.
+- Only Google Benchmark JSON harnesses are supported (not nanobench).
+- MSan, Valgrind, fuzzing, Bazel/Meson, HTML reports, auto-fix, and LLM triage are out of scope.
+- Benchmarks inside containers or shared VMs can still be noisy despite alternating rounds and
+  Mann-Whitney U filtering.

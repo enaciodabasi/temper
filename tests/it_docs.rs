@@ -26,16 +26,29 @@ fn help_output(args: &[&str]) -> String {
 fn extract_temper_commands(md: &str) -> Vec<Vec<String>> {
     let mut cmds = Vec::new();
     let mut in_fence = false;
+    let mut pending = String::new();
     for raw in md.lines() {
         let line = raw.trim();
         if line.starts_with("```") {
             in_fence = !in_fence;
+            pending.clear();
             continue;
         }
-        if !in_fence || line.is_empty() || line.starts_with('#') {
+        if !in_fence {
             continue;
         }
-        let stripped = line.strip_prefix("$ ").unwrap_or(line).trim();
+        if let Some(cont) = line.strip_suffix('\\') {
+            pending.push_str(cont);
+            pending.push(' ');
+            continue;
+        }
+        pending.push_str(line);
+        let full = std::mem::take(&mut pending);
+        let trimmed = full.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let stripped = trimmed.strip_prefix("$ ").unwrap_or(trimmed).trim();
         let tokens: Vec<String> = stripped
             .split_whitespace()
             .map(|t| t.trim_matches(|c| c == '"' || c == '\'').to_owned())
