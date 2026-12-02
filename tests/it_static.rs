@@ -94,6 +94,8 @@ fn ac1_ac2_ac4_ac6_buggy_project_fails_the_gate() {
             .count();
         assert_eq!(runs, 1, "{unit}:\n{log}");
     }
+    // AC3 (T7): gcc-analyzer is opt-in, so the default run never compiles with -fanalyzer.
+    assert!(!log.contains("-fanalyzer"), "{log}");
     let build_db =
         fs::read_to_string(root.join(".temper/out/build/static/compile_commands.json")).unwrap();
     let clang_db =
@@ -192,4 +194,50 @@ fn ac3_ac5_tool_error_exits_3_without_baseline() {
     assert_eq!(errors.as_array().unwrap().len(), 1, "{errors:#}");
     assert_eq!(errors[0]["tool"], "clang-tidy");
     assert_eq!(errors[0]["path"], "null.cpp");
+}
+
+// T7 AC1 (R12) and AC2 (R13): when listed, gcc-analyzer compiles each unit once with -fanalyzer
+// and reports GCC's analyzer warnings.
+#[test]
+fn t7_gcc_analyzer_runs_when_listed() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    let out = temper(
+        root,
+        &["static", "--tools", "gcc-analyzer"],
+        &root.join("summary.md"),
+    );
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+    let rules: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            format!(
+                "{}:{}:{}",
+                f["tool"].as_str().unwrap(),
+                f["path"].as_str().unwrap(),
+                f["rule_id"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "gcc-analyzer:null.cpp:analyzer-null-dereference",
+            "gcc-analyzer:uninit.cpp:analyzer-use-of-uninitialized-value",
+        ]
+    );
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    for unit in ["null.cpp", "uninit.cpp"] {
+        let runs = log
+            .lines()
+            .filter(|l| l.contains("-fanalyzer") && l.contains(unit))
+            .count();
+        assert_eq!(runs, 1, "{unit}:\n{log}");
+    }
 }
