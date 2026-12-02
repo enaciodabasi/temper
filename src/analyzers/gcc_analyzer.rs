@@ -101,19 +101,11 @@ fn is_supported(compiler: Option<&Compiler>) -> bool {
 }
 
 fn describe(program: &str, compiler: Option<&Compiler>) -> String {
-    let Some(c) = compiler else {
-        return format!("{program} (not found)");
-    };
-    let family = match c.family {
-        Family::Gcc => "GCC",
-        Family::Clang => "clang",
-        Family::Unknown => "unknown",
-    };
-    let version = c
-        .version
-        .as_ref()
-        .map_or("unknown version".to_owned(), ToString::to_string);
-    format!("{program} ({family} {version})")
+    match compiler.map(|c| (c.family, c.version.as_ref())) {
+        None => format!("{program} (not found)"),
+        Some((family, Some(v))) => format!("{program} ({family:?} {v})"),
+        Some((family, None)) => format!("{program} ({family:?}, unknown version)"),
+    }
 }
 
 /// The unit's compile command for the analyzer (R13). Output and dependency files would
@@ -288,7 +280,7 @@ mod tests {
         let (out, runner) = run_with(vec![version("clang version 23.1.6\nTarget: x86_64\n")]);
         assert_eq!(
             out.skipped.as_deref(),
-            Some("skipped: needs GCC >= 13, project compiler is c++ (clang 23.1.6)")
+            Some("skipped: needs GCC >= 13, project compiler is c++ (Clang 23.1.6)")
         );
         assert!(out.findings.is_empty() && out.errors.is_empty());
         assert_eq!(runner.calls().len(), 1);
