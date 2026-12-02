@@ -3,6 +3,7 @@
 
 pub mod clang_tidy;
 pub mod cppcheck;
+pub mod gcc_analyzer;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -34,6 +35,8 @@ pub struct Ctx<'a> {
 pub struct Output {
     pub findings: Vec<RawFinding>,
     pub errors: Vec<ToolError>,
+    /// Why the analyzer did not run, shown in place of its version in the report.
+    pub skipped: Option<String>,
 }
 
 pub trait Analyzer: Sync {
@@ -47,7 +50,7 @@ pub fn analyzer(tool: StaticTool) -> Option<&'static dyn Analyzer> {
     match tool {
         StaticTool::ClangTidy => Some(&clang_tidy::ClangTidy),
         StaticTool::Cppcheck => Some(&cppcheck::Cppcheck),
-        StaticTool::GccAnalyzer => None,
+        StaticTool::GccAnalyzer => Some(&gcc_analyzer::GccAnalyzer),
     }
 }
 
