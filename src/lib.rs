@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 
 pub mod analyzers;
 pub mod baseline;
+pub mod bench;
 pub mod build;
 pub mod cmd;
 pub mod compdb;
@@ -79,7 +80,7 @@ pub enum Command {
 }
 
 /// Runs one subcommand. Every subcommand first checks for `CMakeLists.txt` (R8) and the tools it
-/// needs (R9); `static`, `dynamic` and `bench` are stubs that pass after that.
+/// needs (R9).
 pub fn run(cli: &Cli) -> Result<Verdict> {
     if !cli.root.is_dir() {
         return Err(Error::Usage(format!(
@@ -102,8 +103,8 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
         .or_else(|| std::thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);
 
-    let (name, needs) = match &cli.command {
-        Command::Doctor => return cmd::doctor::run(&project, &config, &out, &runner),
+    match &cli.command {
+        Command::Doctor => cmd::doctor::run(&project, &config, &out, &runner),
         Command::Static {
             tools,
             update_baseline,
@@ -122,18 +123,24 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 fail_on: *fail_on,
                 jobs,
             };
-            return cmd::r#static::run(&project, &config, &out, &runner, &opts);
+            cmd::r#static::run(&project, &config, &out, &runner, &opts)
         }
         Command::Dynamic { profiles } => {
             let profiles = pick(profiles, &config.dynamic.profiles);
             let needs = toolchain::dynamic_needs(profiles);
             toolchain::require(&runner, &project.root, "dynamic", &needs)?;
-            return cmd::dynamic::run(&project, &config, &out, &runner, profiles, jobs);
+            cmd::dynamic::run(&project, &config, &out, &runner, profiles, jobs)
         }
-        Command::Bench { .. } => ("bench", toolchain::bench_needs()),
-    };
-    toolchain::require(&runner, &project.root, name, &needs)?;
-    Ok(Verdict::Pass)
+        Command::Bench { base, head, filter } => {
+            if base.is_some() || head.is_some() {
+                return Err(Error::Usage(
+                    "temper bench --base and --head are not available yet".into(),
+                ));
+            }
+            toolchain::require(&runner, &project.root, "bench", &toolchain::bench_needs())?;
+            cmd::bench::run(&project, &config, &out, &runner, filter.as_deref(), jobs)
+        }
+    }
 }
 
 /// The command-line selection when given, else the configured one.

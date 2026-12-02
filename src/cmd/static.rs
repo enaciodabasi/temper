@@ -128,6 +128,7 @@ pub fn run(
         tool_errors: &tool_errors,
         generated_at: &report::timestamp(SystemTime::now()),
         coverage: None,
+        benchmarks: None,
     };
     report.write(&out, report::step_summary().as_deref())?;
     let new = findings

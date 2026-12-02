@@ -1,0 +1,1 @@
+{"name": "benchmark_main", "id": "benchmark_main::@2fa91c1ea4e05cbc4511", "type": "STATIC_LIBRARY", "artifacts": [{"path": "_deps/benchmark-build/src/libbenchmark_main.a"}], "dependencies": [{"backtrace": 2, "id": "benchmark::@2fa91c1ea4e05cbc4511"}]}
