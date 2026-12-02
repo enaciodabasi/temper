@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+pub mod build;
 pub mod cmd;
+pub mod compdb;
 pub mod config;
 pub mod error;
 pub mod exec;
