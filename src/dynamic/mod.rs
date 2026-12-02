@@ -161,7 +161,9 @@ fn read_reports(dir: &Path) -> Result<Vec<(String, Report)>> {
 }
 
 /// One finding per sanitizer report, and a `test-failure` finding, at the project's
-/// `CMakeLists.txt`, for each failed test whose executable left no report (R21, R22).
+/// `CMakeLists.txt`, for each failed test whose executable left no report (R21, R22). Reports
+/// are matched by executable, so when several tests share one, a report from one of them also
+/// covers the others' failures.
 pub fn classify(
     profile: &str,
     reports: &[(String, Report)],

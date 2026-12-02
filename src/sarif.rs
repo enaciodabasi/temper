@@ -50,8 +50,14 @@ pub fn log(tools: &[ToolInfo], findings: &[Finding], source_root: &Path) -> Valu
 }
 
 fn result(f: &Finding) -> Value {
-    let mut location =
-        json!({"artifactLocation": {"uri": encode(&f.path), "uriBaseId": "SRCROOT"}});
+    // A finding outside the project (a sanitizer report with no project frame) keeps its
+    // absolute path, which takes a file URI rather than a base id.
+    let artifact = if f.path.starts_with('/') {
+        json!({"uri": format!("file://{}", encode(&f.path))})
+    } else {
+        json!({"uri": encode(&f.path), "uriBaseId": "SRCROOT"})
+    };
+    let mut location = json!({ "artifactLocation": artifact });
     if f.line > 0 {
         let mut region = json!({"startLine": f.line});
         if f.column > 0 {
@@ -115,6 +121,9 @@ mod tests {
         input[1].column = 0;
         let mut findings = normalize(input, &scope);
         findings[1].state = State::Baselined;
+        let mut external = findings[1].clone();
+        external.path = "/usr/include/c++/15/bits/invoke.h".into();
+        findings.push(external);
         let tools = [
             ToolInfo {
                 name: "clang-tidy".into(),
@@ -149,6 +158,12 @@ mod tests {
             findings[0].fingerprint.as_str()
         );
         assert_eq!(runs[0]["results"][1]["baselineState"], "unchanged");
+        let outside =
+            &runs[0]["results"][2]["locations"][0]["physicalLocation"]["artifactLocation"];
+        assert_eq!(
+            *outside,
+            json!({"uri": "file:///usr/include/c%2B%2B/15/bits/invoke.h"})
+        );
         assert_eq!(
             runs[0]["originalUriBaseIds"]["SRCROOT"]["uri"],
             "file:///work/my%20project/"
