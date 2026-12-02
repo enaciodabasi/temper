@@ -49,7 +49,7 @@ in_dev() {
 
 main() {
     local build_args=()
-    while IFS='=' read -r key value; do
+    while IFS='=' read -r key value || [[ -n $key ]]; do
         [[ -z $key || $key == \#* ]] || build_args+=(--build-arg "$key=$value")
     done <"$versions"
     local build=(docker build -q -f "$root/docker/Dockerfile" "${build_args[@]}" "$root")

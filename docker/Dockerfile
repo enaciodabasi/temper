@@ -5,7 +5,8 @@
 
 ARG UBUNTU_VERSION
 FROM ubuntu:${UBUNTU_VERSION} AS tools
-ARG LLVM_VERSION GCC_VERSION CMAKE_VERSION CMAKE_SHA256 NINJA_VERSION NINJA_SHA256 CPPCHECK_VERSION
+ARG LLVM_VERSION GCC_VERSION CMAKE_VERSION CMAKE_SHA256 NINJA_VERSION NINJA_SHA256 CPPCHECK_VERSION \
+    CPPCHECK_COMMIT
 # Signing keys of apt.llvm.org and the ubuntu-toolchain-r PPA.
 ARG LLVM_KEY=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 ARG PPA_KEY=60C317803A41BA51845E371A1E9377A2BA9EF27F
@@ -15,8 +16,10 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 RUN : "${LLVM_VERSION:?}" "${GCC_VERSION:?}"; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl git gnupg make python3 unzip util-linux; \
-    key() { curl -fsSL "$1" | gpg --dearmor -o "$2"; \
-        gpg --show-keys --with-colons "$2" | grep -q "^fpr:::::::::$3:" || { echo "bad key $2"; exit 1; }; }; \
+    # Trust only the pinned key, even if the download holds others.
+    key() { curl -fsSL "$1" | gpg -q --no-default-keyring --keyring /tmp/keys.gpg --import; \
+        gpg -q --no-default-keyring --keyring /tmp/keys.gpg --export "$3" >"$2"; \
+        [[ -s $2 ]] || { echo "key $3 not found at $1"; exit 1; }; }; \
     key https://apt.llvm.org/llvm-snapshot.gpg.key /usr/share/keyrings/llvm.gpg "$LLVM_KEY"; \
     key "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$PPA_KEY" /usr/share/keyrings/toolchain.gpg "$PPA_KEY"; \
     . /etc/os-release; \
@@ -27,7 +30,7 @@ RUN : "${LLVM_VERSION:?}" "${GCC_VERSION:?}"; \
     apt-get update; \
     apt-get install -y --no-install-recommends "clang-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION" \
         "llvm-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev" "gcc-$GCC_VERSION" "g++-$GCC_VERSION"; \
-    rm -rf /var/lib/apt/lists/*; \
+    rm -rf /var/lib/apt/lists/* /tmp/keys.gpg*; \
     for t in clang clang++ clang-tidy llvm-profdata llvm-cov llvm-symbolizer; do \
         ln -s "/usr/bin/$t-$LLVM_VERSION" "/usr/local/bin/$t"; done; \
     for t in gcc g++ gcov; do ln -s "/usr/bin/$t-$GCC_VERSION" "/usr/local/bin/$t"; done; \
@@ -43,6 +46,7 @@ RUN curl -fsSLo /tmp/cmake.tgz "https://github.com/Kitware/CMake/releases/downlo
     rm /tmp/cmake.tgz /tmp/ninja.zip
 
 RUN git clone -q --depth 1 --branch "${CPPCHECK_VERSION:?}" https://github.com/danmar/cppcheck.git /tmp/cppcheck; \
+    [[ $(git -C /tmp/cppcheck rev-parse HEAD) == "${CPPCHECK_COMMIT:?}" ]] || { echo "cppcheck tag moved"; exit 1; }; \
     cmake -S /tmp/cppcheck -B /tmp/cppcheck/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DUSE_MATCHCOMPILER=ON -DHAVE_RULES=OFF -DBUILD_GUI=OFF -DBUILD_TESTS=OFF; \
     cmake --build /tmp/cppcheck/build; \
