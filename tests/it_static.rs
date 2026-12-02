@@ -163,3 +163,33 @@ fn ac4_clean_project_passes() {
     let report = report(project.path());
     assert_eq!(out.status.code(), Some(0), "{report:#}");
 }
+
+// AC3 (R19) and AC5 (R18): a clang-tidy failure on a unit is a tool error, exits 3 and leaves the
+// baseline unwritten; an excluded unit is not analyzed at all.
+#[test]
+fn ac3_ac5_tool_error_exits_3_without_baseline() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    // `-*` enables no checks, so clang-tidy fails on every unit it analyzes.
+    let config = "[static]\nclang_tidy_checks = \"-*\"\nexclude = [\"uninit.cpp\"]\n";
+    fs::write(root.join("temper.toml"), config).unwrap();
+    let out = temper(
+        root,
+        &["static", "--update-baseline"],
+        &root.join("summary.md"),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!root.join(".temper/baseline.json").exists());
+    let errors = report(root)["tool_errors"].clone();
+    assert_eq!(errors.as_array().unwrap().len(), 1, "{errors:#}");
+    assert_eq!(errors[0]["tool"], "clang-tidy");
+    assert_eq!(errors[0]["path"], "null.cpp");
+}

@@ -51,6 +51,8 @@ impl Analyzer for ClangTidy {
                 unit.file.to_string_lossy().into_owned(),
                 "--quiet".to_owned(),
                 header_filter.clone(),
+                // A project's WarningsAsErrors would make findings look like tool failures (R19).
+                "--warnings-as-errors=-*".to_owned(),
             ]);
             if let Some(checks) = checks {
                 cmd = cmd.arg(format!("--checks={checks}"));
@@ -194,6 +196,11 @@ mod tests {
             runner.calls()[0]
                 .args
                 .contains(&format!("--checks={DEFAULT_CHECKS}"))
+        );
+        assert!(
+            runner.calls()[1]
+                .args
+                .contains(&"--warnings-as-errors=-*".to_owned())
         );
     }
 }

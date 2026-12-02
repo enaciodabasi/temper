@@ -48,7 +48,12 @@ pub fn run(
     let dir = out.join("static");
 
     let units = compdb::load(&build_dir.join("compile_commands.json"))?;
-    let units = compdb::project_units(units, &source, &[&out]);
+    let scope = Scope::new(&source, &[&out], &config.static_.exclude)?;
+    // Excluded units are not analyzed at all, so their failures cannot fail the run.
+    let units: Vec<_> = compdb::project_units(units, &source, &[&out])
+        .into_iter()
+        .filter(|u| scope.relative(&u.file).is_some())
+        .collect();
     if units.is_empty() {
         eprintln!("temper: note: no project translation units in the compile database");
     }
@@ -85,7 +90,6 @@ pub fn run(
         });
     }
 
-    let scope = Scope::new(&source, &[&out], &config.static_.exclude)?;
     let mut findings = findings::normalize(raw, &scope);
     // A baseline from a run where a tool failed would silently drop that tool's findings.
     let update = opts.update_baseline && tool_errors.is_empty();

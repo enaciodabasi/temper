@@ -79,6 +79,36 @@ fn attr(e: &BytesStart, name: &str) -> Option<String> {
         .map(|v| v.into_owned())
 }
 
+/// A result's finding, located once its first `<location>` is read.
+fn result(e: &BytesStart) -> RawFinding {
+    let severity = attr(e, "severity").unwrap_or_default();
+    let level = match severity.as_str() {
+        "error" => Level::Error,
+        "warning" | "portability" | "performance" => Level::Warning,
+        _ => Level::Note,
+    };
+    RawFinding {
+        tool: "cppcheck".into(),
+        rule_id: attr(e, "id").unwrap_or_default(),
+        level,
+        message: attr(e, "msg").unwrap_or_default(),
+        path: attr(e, "file0").unwrap_or_default().into(),
+        line: 0,
+        column: 0,
+    }
+}
+
+/// Files a completed result as a tool error when it means cppcheck failed, else as a finding.
+fn finish(output: &mut Output, f: RawFinding) {
+    if FAILURE_IDS.contains(&f.rule_id.as_str()) {
+        output
+            .errors
+            .push(tool_error(f.path.to_string_lossy().into_owned(), f.message));
+    } else {
+        output.findings.push(f);
+    }
+}
+
 /// Findings and tool errors from cppcheck's `--xml-version=2` output. The first `<location>` of
 /// a result is where it is reported.
 pub fn parse(xml: &str) -> std::result::Result<Output, quick_xml::Error> {
@@ -87,23 +117,9 @@ pub fn parse(xml: &str) -> std::result::Result<Output, quick_xml::Error> {
     let mut current: Option<RawFinding> = None;
     loop {
         match reader.read_event()? {
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "error" => {
-                let severity = attr(&e, "severity").unwrap_or_default();
-                let level = match severity.as_str() {
-                    "error" => Level::Error,
-                    "warning" | "portability" | "performance" => Level::Warning,
-                    _ => Level::Note,
-                };
-                current = Some(RawFinding {
-                    tool: "cppcheck".into(),
-                    rule_id: attr(&e, "id").unwrap_or_default(),
-                    level,
-                    message: attr(&e, "msg").unwrap_or_default(),
-                    path: attr(&e, "file0").unwrap_or_default().into(),
-                    line: 0,
-                    column: 0,
-                });
-            }
+            Event::Start(e) if e.name().as_ref() == "error" => current = Some(result(&e)),
+            // A result without a location is written as an empty element.
+            Event::Empty(e) if e.name().as_ref() == "error" => finish(&mut output, result(&e)),
             Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "location" => {
                 if let Some(f) = current.as_mut().filter(|f| f.line == 0) {
                     f.path = attr(&e, "file").unwrap_or_default().into();
@@ -113,21 +129,13 @@ pub fn parse(xml: &str) -> std::result::Result<Output, quick_xml::Error> {
             }
             Event::End(e) if e.name().as_ref() == "error" => {
                 if let Some(f) = current.take() {
-                    if FAILURE_IDS.contains(&f.rule_id.as_str()) {
-                        output
-                            .errors
-                            .push(tool_error(f.path.to_string_lossy().into_owned(), f.message));
-                    } else {
-                        output.findings.push(f);
-                    }
+                    finish(&mut output, f);
                 }
             }
             Event::Eof => break,
             _ => {}
         }
     }
-    // A result written as an empty element has no End event.
-    output.findings.extend(current);
     Ok(output)
 }
 
@@ -173,11 +181,15 @@ mod tests {
                 <location file="bad.cpp" line="4" column="1"/></error>
             <error id="uninitvar" severity="error" msg="Uninitialized variable: x">
                 <location file="ok.cpp" line="2" column="5"/></error>
+            <error id="internalError" severity="error" msg="crashed"/>
         </errors></results>"#;
         let out = parse(xml).unwrap();
         assert_eq!(
             out.errors,
-            [tool_error("bad.cpp".into(), "syntax error".into())]
+            [
+                tool_error("bad.cpp".into(), "syntax error".into()),
+                tool_error(String::new(), "crashed".into())
+            ]
         );
         assert_eq!(out.findings.len(), 1);
     }
