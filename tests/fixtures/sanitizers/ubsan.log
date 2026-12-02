@@ -1,0 +1,8 @@
+/tmp/p/helpers.cpp:4:34: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'
+    #0 0x5e191dccfd0f in add(int, int) /tmp/p/helpers.cpp:4:34
+    #1 0x5e191dccfc7b in main /tmp/p/overflow_test.cpp:7:24
+    #2 0x7bec2c0e41c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: 8cebda42d140fc2b09639f8b13a5d5f2e617ef09)
+    #3 0x7bec2c0e428a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: 8cebda42d140fc2b09639f8b13a5d5f2e617ef09)
+    #4 0x5e191dbdb374 in _start (/tmp/b-asan-ubsan/overflow_test+0x2e374) (BuildId: 4bcc3a7af79a3057401b615a77aa9a54d89a05eb)
+
+SUMMARY: UndefinedBehaviorSanitizer: signed-integer-overflow /tmp/p/helpers.cpp:4:34 

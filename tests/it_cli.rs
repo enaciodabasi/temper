@@ -31,10 +31,12 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// A temp dir holding a CMakeLists.txt, which every subcommand requires (R8).
+/// A temp dir holding a CMakeLists.txt, which every subcommand requires (R8), with one passing
+/// test, since `dynamic` exits 3 without tests (R23).
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("CMakeLists.txt"), "project(x)\n").unwrap();
+    let cmake = "cmake_minimum_required(VERSION 3.20)\nproject(x)\nenable_testing()\nadd_test(NAME ok COMMAND ${CMAKE_COMMAND} -E true)\n";
+    fs::write(dir.path().join("CMakeLists.txt"), cmake).unwrap();
     dir
 }
 
