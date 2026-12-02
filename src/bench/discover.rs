@@ -116,8 +116,8 @@ pub fn read_reply(reply: &Path, build: &Path) -> Result<Vec<Target>> {
 /// Whether a target depends on the `benchmark` or `benchmark_main` target of the build, or names
 /// an installed Google Benchmark library on its link line.
 fn links_benchmark(target: &Value) -> bool {
-    let list = |key: &str| target[key].as_array().cloned().unwrap_or_default();
-    let dependency = list("dependencies").iter().any(|d| {
+    let dependencies = target["dependencies"].as_array();
+    let dependency = dependencies.into_iter().flatten().any(|d| {
         let id = d["id"].as_str().unwrap_or("");
         matches!(id.split("::@").next(), Some("benchmark" | "benchmark_main"))
     });
