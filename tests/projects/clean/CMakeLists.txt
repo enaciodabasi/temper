@@ -1,0 +1,10 @@
+# A small C++23 library with one CTest test, free of findings (R10, R11).
+cmake_minimum_required(VERSION 3.20)
+project(clean LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+enable_testing()
+add_library(cleanlib clean.cpp)
+add_executable(clean_test clean_test.cpp)
+target_link_libraries(clean_test PRIVATE cleanlib)
+add_test(NAME clean_test COMMAND clean_test)
