@@ -77,8 +77,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     }
 
     let reports = read_reports(&log_dir)?;
-    let mut failed = Vec::new();
-    let mut errors = Vec::new();
+    let (mut failed, mut error) = (Vec::new(), None);
     if !run.success() {
         let junit = log_dir.join(ctest::JUNIT);
         match fs::read_to_string(&junit)
@@ -86,11 +85,13 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
             .and_then(|t| ctest::failed_tests(&t).map_err(|e| e.to_string()))
         {
             Ok(tests) if !tests.is_empty() || !reports.is_empty() => failed = tests,
-            Ok(_) => errors.push(format!(
-                "CTest failed without a failed test: {}",
-                failure(&run)
-            )),
-            Err(e) => errors.push(format!("{}: {e}; {}", junit.display(), failure(&run))),
+            Ok(_) => {
+                error = Some(format!(
+                    "CTest failed without a failed test: {}",
+                    failure(&run)
+                ))
+            }
+            Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
         }
     }
     let executables = if failed.is_empty() {
@@ -109,7 +110,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         path: String::new(),
         message,
     };
-    output.errors.extend(errors.into_iter().map(tool_error));
+    output.errors.extend(error.map(tool_error));
     Ok(output)
 }
 
