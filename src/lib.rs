@@ -5,14 +5,18 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+pub mod baseline;
 pub mod build;
 pub mod cmd;
 pub mod compdb;
 pub mod config;
 pub mod error;
 pub mod exec;
+pub mod findings;
 pub mod output;
 pub mod project;
+pub mod report;
+pub mod sarif;
 pub mod toolchain;
 
 pub use error::{Error, Result, Verdict};

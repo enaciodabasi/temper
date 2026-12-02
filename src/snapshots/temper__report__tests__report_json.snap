@@ -1,0 +1,75 @@
+---
+source: src/report.rs
+expression: json
+---
+{
+  "command": "static",
+  "counts": {
+    "baselined": 1,
+    "error": 1,
+    "findings": 3,
+    "new": 2,
+    "note": 0,
+    "tool_errors": 1,
+    "warning": 2
+  },
+  "environment": {
+    "os": "linux"
+  },
+  "exit_code": 3,
+  "findings": [
+    {
+      "column": 5,
+      "fingerprint": "0b332c5ff90cdd70",
+      "level": "error",
+      "line": 7,
+      "message": "'v' used after it was moved",
+      "path": "src/b.cpp",
+      "rule_id": "bugprone-use-after-move",
+      "state": "new",
+      "tool": "clang-tidy"
+    },
+    {
+      "column": 5,
+      "fingerprint": "6e6ff29f6599a3ad",
+      "level": "warning",
+      "line": 3,
+      "message": "return value | ignored by std::vector<int>::at \\",
+      "path": "src/a.cpp",
+      "rule_id": "cert-err33-c",
+      "state": "new",
+      "tool": "cppcheck"
+    },
+    {
+      "column": 5,
+      "fingerprint": "54d1e62a742f739c",
+      "level": "warning",
+      "line": 1,
+      "message": "baselined one",
+      "path": "src/a.cpp",
+      "rule_id": "style",
+      "state": "baselined",
+      "tool": "clang-tidy"
+    }
+  ],
+  "generated_at": "2026-12-02T13:05:06Z",
+  "schema_version": 1,
+  "tool_errors": [
+    {
+      "message": "crashed (signal 11)",
+      "path": "src/c.cpp",
+      "tool": "clang-tidy"
+    }
+  ],
+  "tools": [
+    {
+      "name": "clang-tidy",
+      "version": "23.1.6"
+    },
+    {
+      "name": "cppcheck",
+      "version": "2.22.0"
+    }
+  ],
+  "verdict": "error"
+}
