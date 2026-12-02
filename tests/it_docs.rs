@@ -181,7 +181,18 @@ fn ac1_r37_readme_cli_examples_match_help() {
 fn ac2_dogfood_record_covers_all_subcommands() {
     let record = fs::read_to_string(Path::new(ROOT).join("docs/dogfood-sa_tool.md"))
         .expect("docs/dogfood-sa_tool.md must exist");
-    for required in ["sa_tool", "doctor", "static", "dynamic", "bench", "exit"] {
+    for required in [
+        "sa_tool",
+        "doctor",
+        "static",
+        "dynamic",
+        "bench",
+        "exit",
+        "wall time",
+        "findings",
+        "benchmarks",
+        "coverage",
+    ] {
         assert!(
             record.to_lowercase().contains(required),
             "docs/dogfood-sa_tool.md is missing `{required}`"

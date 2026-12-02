@@ -30,10 +30,16 @@ Host installs need the C++ tools you plan to use (`cmake`, `ninja`, `clang-tidy`
 ### Docker image (recommended)
 
 `docker/Dockerfile` builds a self-contained Ubuntu 24.04 image with pinned LLVM 23, GCC 15,
-CMake 4.5, Ninja, cppcheck, and `temper` preinstalled:
+CMake 4.5, Ninja, cppcheck, and `temper` preinstalled (versions come from `docker/versions.env`):
 
 ```sh
-docker build -f docker/Dockerfile -t temper .
+# Build and verify the pinned image:
+./scripts/ci.sh
+# Or build the image directly with docker/versions.env build args:
+docker build -f docker/Dockerfile \
+  $(sed -E '/^(#|$)/d; s/^/--build-arg /' docker/versions.env) \
+  -t temper .
+
 docker run --rm --security-opt seccomp=unconfined \
   -v "$PWD:/src:ro" -v "$PWD/.temper/out:/out" \
   temper temper -C /src --out /out doctor
