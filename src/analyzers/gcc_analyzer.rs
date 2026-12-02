@@ -110,7 +110,8 @@ fn describe(program: &str, compiler: Option<&Compiler>) -> String {
 
 /// The unit's compile command for the analyzer (R13). Output and dependency files would
 /// overwrite the build's own, `-Werror` would turn analyzer warnings into a failed compile, and
-/// another diagnostics format would replace the SARIF log, so those flags are dropped.
+/// another diagnostics format would replace the SARIF log, so those flags are dropped. Response
+/// files (`@file`) are passed through unexpanded.
 pub fn analyzer_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut iter = args.iter();
@@ -119,7 +120,8 @@ pub fn analyzer_args(args: &[String]) -> Vec<String> {
             "-o" | "-MF" | "-MT" | "-MQ" => {
                 iter.next();
             }
-            "-c" | "-MD" | "-MMD" => {}
+            // Preprocess-only or assembly modes would skip the analyzer.
+            "-c" | "-MD" | "-MMD" | "-M" | "-MM" | "-MG" | "-E" | "-S" => {}
             a if [
                 "-o",
                 "-MF",
@@ -127,6 +129,9 @@ pub fn analyzer_args(args: &[String]) -> Vec<String> {
                 "-MQ",
                 "-Werror",
                 "-fdiagnostics-format=",
+                // These write next to the compile, outside the output directory.
+                "-save-temps",
+                "-fdump-",
             ]
             .iter()
             .any(|p| a.starts_with(p)) => {}
@@ -230,7 +235,8 @@ mod tests {
     #[test]
     fn r13_rewrites_the_compile_command_for_the_analyzer() {
         let input = "c++ -std=gnu++23 -Werror -Werror=return-type -MD -MT a.o -MF a.o.d -MQa.o \
-                     -fdiagnostics-format=json -o a.o -c ../a.cpp -oa.o -Wno-error=unused";
+                     -fdiagnostics-format=json -o a.o -c ../a.cpp -oa.o -Wno-error=unused -M -MM -MG -E -S \
+                     -save-temps=obj -fdump-tree-all";
         assert_eq!(
             analyzer_args(&args(input)),
             args(
@@ -284,6 +290,26 @@ mod tests {
         );
         assert!(out.findings.is_empty() && out.errors.is_empty());
         assert_eq!(runner.calls().len(), 1);
+    }
+
+    // R19: a successful compile whose stderr is not a SARIF log is a tool error.
+    #[test]
+    fn r19_unreadable_sarif_is_a_tool_error() {
+        let gcc = version("c++ (GCC) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\n");
+        let garbled = RunOutput {
+            status: Some(0),
+            stderr: b"cc1plus: note: not json".to_vec(),
+            ..RunOutput::default()
+        };
+        let (out, _) = run_with(vec![gcc, garbled]);
+        assert_eq!(out.errors.len(), 1);
+        assert!(
+            out.errors[0]
+                .message
+                .starts_with("unreadable SARIF output: "),
+            "{:?}",
+            out.errors
+        );
     }
 
     // R19: a failed compile is a tool error that names the first compiler error.
