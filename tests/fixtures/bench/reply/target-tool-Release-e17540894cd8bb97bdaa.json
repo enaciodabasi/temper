@@ -1,18 +1,1 @@
-{
- "name": "tool",
- "id": "tool::@6890427a1f51a3e7e1df",
- "type": "EXECUTABLE",
- "artifacts": [
-  {
-   "path": "tool"
-  }
- ],
- "link": {
-  "commandFragments": [
-   {
-    "fragment": "-O3 -DNDEBUG",
-    "role": "flags"
-   }
-  ]
- }
-}
+{"name": "tool", "id": "tool::@6890427a1f51a3e7e1df", "type": "EXECUTABLE", "artifacts": [{"path": "tool"}], "link": {"commandFragments": [{"fragment": "-O3 -DNDEBUG", "role": "flags"}]}}

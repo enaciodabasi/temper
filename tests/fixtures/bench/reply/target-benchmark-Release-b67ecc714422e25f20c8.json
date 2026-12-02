@@ -1,10 +1,1 @@
-{
- "name": "benchmark",
- "id": "benchmark::@2fa91c1ea4e05cbc4511",
- "type": "STATIC_LIBRARY",
- "artifacts": [
-  {
-   "path": "_deps/benchmark-build/src/libbenchmark.a"
-  }
- ]
-}
+{"name": "benchmark", "id": "benchmark::@2fa91c1ea4e05cbc4511", "type": "STATIC_LIBRARY", "artifacts": [{"path": "_deps/benchmark-build/src/libbenchmark.a"}]}
