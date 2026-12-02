@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<results version="2">
+    <cppcheck version="2.22.0"/>
+    <errors>
+        <error id="nullPointer" severity="error" msg="Null pointer dereference: p" verbose="Null pointer dereference: p" cwe="476" hash="4733018266699186122" file0="null.cpp">
+            <location file="null.cpp" line="3" column="13" info="Null pointer dereference"/>
+            <location file="null.cpp" line="2" column="14" info="Assignment &apos;p=nullptr&apos;, assigned value is 0"/>
+            <symbol>p</symbol>
+        </error>
+        <error id="constVariablePointer" severity="style" msg="Variable &apos;p&apos; can be declared as pointer to const" verbose="Variable &apos;p&apos; can be declared as pointer to const" cwe="398" hash="2693924678968344102" file0="null.cpp">
+            <location file="null.cpp" line="2" column="10" info="Variable &apos;p&apos; can be declared as pointer to const"/>
+            <symbol>p</symbol>
+        </error>
+        <error id="uninitvar" severity="error" msg="Uninitialized variable: x" verbose="Uninitialized variable: x" cwe="457" hash="12848276001352636648" file0="uninit.cpp">
+            <location file="uninit.cpp" line="3" column="12"/>
+            <symbol>x</symbol>
+        </error>
+        <error id="unassignedVariable" severity="style" msg="Variable &apos;x&apos; is not assigned a value." verbose="Variable &apos;x&apos; is not assigned a value." cwe="665" hash="9477129547618347883" file0="uninit.cpp">
+            <location file="uninit.cpp" line="2" column="9"/>
+            <symbol>x</symbol>
+        </error>
+    </errors>
+</results>

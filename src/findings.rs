@@ -104,7 +104,7 @@ impl Scope {
     }
 
     /// The `/`-separated path relative to the source root, or `None` when out of scope.
-    fn relative(&self, path: &Path) -> Option<String> {
+    pub fn relative(&self, path: &Path) -> Option<String> {
         let path = normalize_path(&self.source_root.join(path));
         if self.build_dirs.iter().any(|d| path.starts_with(d)) {
             return None;

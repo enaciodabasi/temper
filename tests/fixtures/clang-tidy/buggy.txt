@@ -1,0 +1,20 @@
+error: unknown argument: '-fconcepts-diagnostics-depth=2' [clang-diagnostic-error]
+/tmp/p/null.cpp:3:12: warning: Dereference of null pointer (loaded from variable 'p') [clang-analyzer-core.NullDereference]
+    3 |     return *p;
+      |            ^~
+/tmp/p/null.cpp:2:5: note: 'p' initialized to a null pointer value
+    2 |     int* p = nullptr;
+      |     ^~~~~~
+/tmp/p/null.cpp:3:12: note: Dereference of null pointer (loaded from variable 'p')
+    3 |     return *p;
+      |            ^~
+error: unknown argument: '-fconcepts-diagnostics-depth=2' [clang-diagnostic-error]
+/tmp/p/uninit.cpp:3:5: warning: Undefined or garbage value returned to caller [clang-analyzer-core.uninitialized.UndefReturn]
+    3 |     return x;
+      |     ^      ~
+/tmp/p/uninit.cpp:2:5: note: 'x' declared without an initial value
+    2 |     int x;
+      |     ^~~~~
+/tmp/p/uninit.cpp:3:5: note: Undefined or garbage value returned to caller
+    3 |     return x;
+      |     ^      ~

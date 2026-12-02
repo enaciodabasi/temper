@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+pub mod analyzers;
 pub mod baseline;
 pub mod build;
 pub mod cmd;
@@ -98,10 +99,29 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
 
     let (name, needs) = match &cli.command {
         Command::Doctor => return cmd::doctor::run(&project, &config, &out, &runner),
-        Command::Static { tools, .. } => (
-            "static",
-            toolchain::static_needs(pick(tools, &config.static_.tools)),
-        ),
+        Command::Static {
+            tools,
+            update_baseline,
+            fail_on,
+        } => {
+            let tools = pick(tools, &config.static_.tools);
+            toolchain::require(
+                &runner,
+                &project.root,
+                "static",
+                &toolchain::static_needs(tools),
+            )?;
+            let jobs = cli
+                .jobs
+                .or_else(|| std::thread::available_parallelism().ok());
+            let opts = cmd::r#static::Options {
+                tools,
+                update_baseline: *update_baseline,
+                fail_on: *fail_on,
+                jobs: jobs.map_or(1, NonZeroUsize::get),
+            };
+            return cmd::r#static::run(&project, &config, &out, &runner, &opts);
+        }
         Command::Dynamic { profiles } => (
             "dynamic",
             toolchain::dynamic_needs(pick(profiles, &config.dynamic.profiles)),

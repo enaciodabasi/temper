@@ -1,0 +1,195 @@
+//! `temper static` on the fixture projects (R12, R13, R15, R17, R18, R32, R33). Needs clang-tidy
+//! and cppcheck, so it runs in the Docker image and skips elsewhere.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+const PROJECTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/projects");
+
+fn have_tools() -> bool {
+    let ok = ["cmake", "clang-tidy", "cppcheck"]
+        .iter()
+        .all(|p| Command::new(p).arg("--version").output().is_ok());
+    if !ok {
+        eprintln!("skipped: needs cmake, clang-tidy and cppcheck");
+    }
+    ok
+}
+
+/// A copy of a fixture project, so `.temper/` lands in a temp dir.
+fn copy_project(name: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for entry in fs::read_dir(Path::new(PROJECTS).join(name)).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+    }
+    dir
+}
+
+fn temper(root: &Path, args: &[&str], summary: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GITHUB_STEP_SUMMARY", summary)
+        .output()
+        .expect("failed to start temper")
+}
+
+fn report(root: &Path) -> Value {
+    let text = fs::read_to_string(root.join(".temper/out/static/report.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+// AC1 (R12), AC2 (R13), AC4 (R15, R17), AC6 (R32, R33): both analyzers run over every unit of
+// buggy/ with a clang-family database, the known defects fail the gate, and SARIF, reports and
+// the step summary are written.
+#[test]
+fn ac1_ac2_ac4_ac6_buggy_project_fails_the_gate() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    let summary = root.join("summary.md");
+    let out = temper(root, &["static", "--jobs", "2"], &summary);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+
+    let report = report(root);
+    assert_eq!(
+        report["tool_errors"].as_array().unwrap().len(),
+        0,
+        "{report:#}"
+    );
+    let rules: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            format!(
+                "{}:{}",
+                f["tool"].as_str().unwrap(),
+                f["rule_id"].as_str().unwrap()
+            )
+        })
+        .collect();
+    for want in [
+        "clang-tidy:clang-analyzer-core.NullDereference",
+        "clang-tidy:clang-analyzer-core.uninitialized.UndefReturn",
+        "cppcheck:nullPointer",
+        "cppcheck:uninitvar",
+    ] {
+        assert!(rules.iter().any(|r| r == want), "{want} not in {rules:?}");
+    }
+
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    for unit in ["null.cpp", "uninit.cpp"] {
+        let runs = log
+            .lines()
+            .filter(|l| l.contains("cmd=clang-tidy") && l.contains(unit))
+            .count();
+        assert_eq!(runs, 1, "{unit}:\n{log}");
+    }
+    let build_db =
+        fs::read_to_string(root.join(".temper/out/build/static/compile_commands.json")).unwrap();
+    let clang_db =
+        fs::read_to_string(root.join(".temper/out/static/compdb-clang/compile_commands.json"))
+            .unwrap();
+    assert!(build_db.contains("-fconcepts-diagnostics-depth=2"));
+    assert!(!clang_db.contains("-fconcepts-diagnostics-depth"));
+
+    let sarif: Value = serde_json::from_str(
+        &fs::read_to_string(root.join(".temper/out/static/findings.sarif")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sarif["runs"].as_array().unwrap().len(), 2);
+    assert!(root.join(".temper/out/static/report.md").is_file());
+    assert!(
+        fs::read_to_string(&summary)
+            .unwrap()
+            .contains("# temper static: fail")
+    );
+}
+
+// AC5 (R18) and AC4 (R17): --update-baseline exits 0 although the gate fails, and the next run
+// passes because every finding is baselined.
+#[test]
+fn ac5_ac4_update_baseline_then_pass() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    let summary = root.join("summary.md");
+    let out = temper(root, &["static", "--update-baseline"], &summary);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let baseline = fs::read_to_string(root.join(".temper/baseline.json")).unwrap();
+    assert!(
+        baseline.contains("\"clang-tidy\"") && baseline.contains("\"cppcheck\""),
+        "{baseline}"
+    );
+
+    let out = temper(root, &["static"], &summary);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(report(root)["counts"]["new"], 0);
+}
+
+// AC4 (R17): a project without defects passes.
+#[test]
+fn ac4_clean_project_passes() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("clean");
+    let out = temper(
+        project.path(),
+        &["static"],
+        &project.path().join("summary.md"),
+    );
+    let report = report(project.path());
+    assert_eq!(out.status.code(), Some(0), "{report:#}");
+}
+
+// AC3 (R19) and AC5 (R18): a clang-tidy failure on a unit is a tool error, exits 3 and leaves the
+// baseline unwritten; an excluded unit is not analyzed at all.
+#[test]
+fn ac3_ac5_tool_error_exits_3_without_baseline() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    // `-*` enables no checks, so clang-tidy fails on every unit it analyzes.
+    let config = "[static]\nclang_tidy_checks = \"-*\"\nexclude = [\"uninit.cpp\"]\n";
+    fs::write(root.join("temper.toml"), config).unwrap();
+    let out = temper(
+        root,
+        &["static", "--update-baseline"],
+        &root.join("summary.md"),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!root.join(".temper/baseline.json").exists());
+    let errors = report(root)["tool_errors"].clone();
+    assert_eq!(errors.as_array().unwrap().len(), 1, "{errors:#}");
+    assert_eq!(errors[0]["tool"], "clang-tidy");
+    assert_eq!(errors[0]["path"], "null.cpp");
+}
