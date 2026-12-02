@@ -1,7 +1,7 @@
 //! Runs CTest with sanitizer options and reads which tests failed (R20, R21, R22, R23).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -126,16 +126,13 @@ pub fn failed_tests(junit: &str) -> Result<Vec<(String, String)>, quick_xml::Err
     Ok(failed)
 }
 
-/// Each test's executable file name, from `ctest --show-only=json-v1`.
-pub fn executables(show_only: &str) -> BTreeMap<String, String> {
+/// Each test's executable, from `ctest --show-only=json-v1`.
+pub fn executables(show_only: &str) -> BTreeMap<String, PathBuf> {
     let json: Value = serde_json::from_str(show_only).unwrap_or_default();
     let tests = json["tests"].as_array().into_iter().flatten();
     tests
         .filter_map(|t| {
-            let program = Path::new(t["command"][0].as_str()?)
-                .file_name()?
-                .to_string_lossy()
-                .into_owned();
+            let program = PathBuf::from(t["command"][0].as_str()?);
             Some((t["name"].as_str()?.to_owned(), program))
         })
         .collect()
@@ -217,7 +214,7 @@ mod tests {
             {"name": "no_command"}]}"#;
         assert_eq!(
             executables(json),
-            BTreeMap::from([("race".into(), "race_test".into())])
+            BTreeMap::from([("race".into(), "/b/race_test".into())])
         );
         assert!(no_tests("Test project /b\nNo tests were found!!!\n"));
     }

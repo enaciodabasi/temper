@@ -157,3 +157,100 @@ fn ac4_no_tests_exits_3() {
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("no tests"), "{stderr}");
 }
+
+/// A copy of `clean/` whose test also links a function it never calls.
+fn partly_covered() -> tempfile::TempDir {
+    let project = copy_project("clean");
+    let root = project.path();
+    let extra =
+        "int magnitude(int x) {\n    if (x > 0) {\n        return x;\n    }\n    return -x;\n}\n";
+    fs::write(root.join("extra.cpp"), extra).unwrap();
+    let mut cmake = fs::read_to_string(root.join("CMakeLists.txt")).unwrap();
+    cmake.push_str("target_sources(clean_test PRIVATE extra.cpp)\n");
+    fs::write(root.join("CMakeLists.txt"), cmake).unwrap();
+    project
+}
+
+// T9 AC1 (R24) and AC3 (R32): coverage per project file and in total goes into both reports, and
+// total line coverage below dynamic.min_line_coverage fails the gate.
+#[test]
+fn t9_ac1_ac3_coverage_is_reported_and_gated() {
+    if !have_tools() {
+        return;
+    }
+    let project = partly_covered();
+    let root = project.path();
+    fs::write(
+        root.join("temper.toml"),
+        "[dynamic]\nmin_line_coverage = 90\n",
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "coverage"]);
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+    let coverage = &report["coverage"];
+    assert_eq!(coverage["lines"]["covered"], 5, "{coverage:#}");
+    assert_eq!(coverage["lines"]["count"], 11, "{coverage:#}");
+    assert_eq!(coverage["functions"]["covered"], 2, "{coverage:#}");
+    let extra = coverage["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "extra.cpp")
+        .unwrap();
+    assert_eq!(
+        (
+            extra["lines"]["covered"].as_u64(),
+            extra["lines"]["count"].as_u64()
+        ),
+        (Some(0), Some(6))
+    );
+    let md = fs::read_to_string(root.join(".temper/out/dynamic/report.md")).unwrap();
+    assert!(
+        md.contains("## Coverage") && md.contains("extra.cpp"),
+        "{md}"
+    );
+
+    fs::write(
+        root.join("temper.toml"),
+        "[dynamic]\nmin_line_coverage = 40\n",
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "coverage"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// T9 AC2: when the project forces a compiler other than clang, coverage is skipped with a notice
+// naming clang, not failed.
+#[test]
+fn t9_ac2_coverage_is_skipped_without_clang() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("clean");
+    let root = project.path();
+    fs::write(
+        root.join("gcc.cmake"),
+        "set(CMAKE_C_COMPILER gcc)\nset(CMAKE_CXX_COMPILER g++)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        "[project]\ntoolchain_file = \"gcc.cmake\"\n",
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "coverage"]);
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(0), "{report:#}");
+    let version = report["tools"][0]["version"].as_str().unwrap();
+    assert!(
+        version.starts_with("skipped: needs clang, project compiler is GNU"),
+        "{version}"
+    );
+    assert!(report.get("coverage").is_none(), "{report:#}");
+}
