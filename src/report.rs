@@ -206,15 +206,6 @@ pub fn step_summary() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Facts every report records; commands add their own.
-pub fn environment() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
-        ("os".to_owned(), std::env::consts::OS.to_owned()),
-        ("temper".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
-    ])
-}
-
 /// `now` as an RFC 3339 UTC timestamp, such as `2026-12-02T13:05:06Z`.
 pub fn timestamp(now: SystemTime) -> String {
     let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
