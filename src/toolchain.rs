@@ -60,54 +60,39 @@ pub enum Tool {
     Taskset,
 }
 
-impl Tool {
-    pub const ALL: [Tool; 13] = [
-        Tool::Cmake,
-        Tool::Ctest,
-        Tool::Ninja,
-        Tool::ClangTidy,
-        Tool::Cppcheck,
-        Tool::Clang,
-        Tool::ClangXx,
-        Tool::Gcc,
-        Tool::Gxx,
-        Tool::LlvmProfdata,
-        Tool::LlvmCov,
-        Tool::Git,
-        Tool::Taskset,
-    ];
+/// Each tool with its program name and what to install to get it, in report order.
+#[rustfmt::skip]
+const TOOLS: [(Tool, &str, &str); 13] = [
+    (Tool::Cmake, "cmake", "CMake >= 3.20"),
+    (Tool::Ctest, "ctest", "CMake >= 3.20"),
+    (Tool::Ninja, "ninja", "Ninja"),
+    (Tool::ClangTidy, "clang-tidy", "LLVM >= 17"),
+    (Tool::Cppcheck, "cppcheck", "cppcheck"),
+    (Tool::Clang, "clang", "LLVM >= 17"),
+    (Tool::ClangXx, "clang++", "LLVM >= 17"),
+    (Tool::Gcc, "gcc", "GCC >= 13"),
+    (Tool::Gxx, "g++", "GCC >= 13"),
+    (Tool::LlvmProfdata, "llvm-profdata", "LLVM >= 17"),
+    (Tool::LlvmCov, "llvm-cov", "LLVM >= 17"),
+    (Tool::Git, "git", "git"),
+    (Tool::Taskset, "taskset", "util-linux"),
+];
 
-    pub fn program(self) -> &'static str {
-        match self {
-            Tool::Cmake => "cmake",
-            Tool::Ctest => "ctest",
-            Tool::Ninja => "ninja",
-            Tool::ClangTidy => "clang-tidy",
-            Tool::Cppcheck => "cppcheck",
-            Tool::Clang => "clang",
-            Tool::ClangXx => "clang++",
-            Tool::Gcc => "gcc",
-            Tool::Gxx => "g++",
-            Tool::LlvmProfdata => "llvm-profdata",
-            Tool::LlvmCov => "llvm-cov",
-            Tool::Git => "git",
-            Tool::Taskset => "taskset",
-        }
+impl Tool {
+    pub fn all() -> impl Iterator<Item = Tool> {
+        TOOLS.iter().map(|&(tool, ..)| tool)
     }
 
-    /// What to install to get this tool.
-    fn package(self) -> &'static str {
-        match self {
-            Tool::Cmake | Tool::Ctest => "CMake >= 3.20",
-            Tool::Ninja => "Ninja",
-            Tool::ClangTidy | Tool::Clang | Tool::ClangXx | Tool::LlvmProfdata | Tool::LlvmCov => {
-                "LLVM >= 17"
-            }
-            Tool::Cppcheck => "cppcheck",
-            Tool::Gcc | Tool::Gxx => "GCC >= 13",
-            Tool::Git => "git",
-            Tool::Taskset => "util-linux",
-        }
+    fn entry(self) -> (&'static str, &'static str) {
+        let &(_, program, package) = TOOLS
+            .iter()
+            .find(|(t, ..)| *t == self)
+            .expect("every tool is listed");
+        (program, package)
+    }
+
+    pub fn program(self) -> &'static str {
+        self.entry().0
     }
 }
 
@@ -128,15 +113,10 @@ impl Need {
 
     /// The missing-tool message, naming the subcommands that need it and how to get it.
     pub fn message(&self, needed_by: &[&str]) -> String {
-        let names: Vec<_> = self.tools().iter().map(|t| t.program()).collect();
-        let mut packages: Vec<_> = self.tools().iter().map(|t| t.package()).collect();
+        let mut packages: Vec<_> = self.tools().iter().map(|t| t.entry().1).collect();
         packages.dedup();
-        format!(
-            "{} not found (needed by: {}). Install {} or {DOCKER_HINT}.",
-            names.join(" or "),
-            needed_by.join(", "),
-            packages.join(" or ")
-        )
+        let (needed_by, packages) = (needed_by.join(", "), packages.join(" or "));
+        format!("{self} not found (needed by: {needed_by}). Install {packages} or {DOCKER_HINT}.")
     }
 }
 
@@ -337,26 +317,6 @@ mod tests {
     fn fixture(name: &str) -> String {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/versions/");
         std::fs::read_to_string(format!("{dir}{name}")).unwrap()
-    }
-
-    // R7: versions parse from real `--version` output.
-    #[test]
-    fn r7_parses_real_version_output() {
-        let cases = [
-            ("clang.txt", "23.1.6"),
-            ("clang-tidy.txt", "23.1.6"),
-            ("llvm-cov.txt", "23.1.6"),
-            ("gxx.txt", "15.2.0"),
-            ("gxx-12.txt", "12.3.0"),
-            ("cmake.txt", "4.5.1"),
-            ("cppcheck.txt", "2.22.0"),
-            ("ninja.txt", "1.13.2"),
-            ("taskset.txt", "2.39.3"),
-        ];
-        for (file, want) in cases {
-            let got = Version::parse(&fixture(file)).map(|v| v.to_string());
-            assert_eq!(got.as_deref(), Some(want), "{file}");
-        }
     }
 
     // R7: compiler family and the C++23 support threshold.

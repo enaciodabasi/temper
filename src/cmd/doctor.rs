@@ -16,7 +16,7 @@ pub fn run(
     runner: &dyn Runner,
 ) -> Result<Verdict> {
     let cwd = &project.root;
-    let probes = Probes::run(runner, cwd, Tool::ALL)?;
+    let probes = Probes::run(runner, cwd, Tool::all())?;
     let generator = toolchain::generator(&config.project, &probes);
     let preset = config.project.preset.as_deref().unwrap_or_default();
     let cc = compiler(runner, cwd, "CC", "cc")?;
@@ -35,7 +35,7 @@ pub fn run(
         None => println!("c++ standard: unknown (run a profile build)"),
     }
     println!("tools:");
-    for tool in Tool::ALL {
+    for tool in Tool::all() {
         let state = match probes.status(tool) {
             Status::Found(Some(v)) => v.to_string(),
             Status::Found(None) => "found, version unknown".to_owned(),

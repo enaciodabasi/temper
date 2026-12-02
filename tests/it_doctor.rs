@@ -116,6 +116,7 @@ fn ac1_r7_reports_project_compilers_tools_and_standard() {
         &["c++ standard", "C++23"],
         &["cmake", "4.5.1"],
         &["ctest", "4.5.1"],
+        &["ninja", "1.13.2"],
         &["clang-tidy", "23.1.6"],
         &["cppcheck", "2.22.0"],
         &["clang++", "23.1.6"],
