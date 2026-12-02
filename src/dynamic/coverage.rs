@@ -129,6 +129,7 @@ pub fn collect(
         .filter(|p| p.extension().is_some_and(|e| e == "profraw"))
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
+    // Sorted so the merge command line, and commands.log, are the same on every run.
     raw.sort();
     if raw.is_empty() || binaries.is_empty() {
         return Ok(Err(

@@ -48,6 +48,17 @@ pub fn run(
         external.extend(output.external);
         tool_errors.extend(output.errors);
         coverage = coverage.or(output.coverage);
+        if let Some(why) = &output.skipped {
+            let gate = if config.dynamic.min_line_coverage.is_some() {
+                "; min_line_coverage not applied"
+            } else {
+                ""
+            };
+            eprintln!(
+                "temper dynamic: {} profile {why}{gate}",
+                dynamic::build_profile(profile).name()
+            );
+        }
         tools.push(ToolInfo {
             name: dynamic::build_profile(profile).name().into(),
             version: output.skipped.unwrap_or_else(|| compiler(&probes, profile)),
