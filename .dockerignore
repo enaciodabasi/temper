@@ -1,0 +1,6 @@
+# Only what the build stage compiles.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!src/
