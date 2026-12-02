@@ -37,11 +37,18 @@ impl<'a> Worktree<'a> {
             );
             let _ = fs::remove_dir_all(&path);
         }
+        // Create the guard before `worktree add` so Drop cleans up even if SIGINT or an error
+        // interrupts git mid-checkout.
+        let wt = Self {
+            repo: repo.to_path_buf(),
+            path,
+            runner,
+        };
         let add = runner.run(&Cmd::new("git", repo).args([
             "worktree",
             "add",
             "--detach",
-            &path.to_string_lossy(),
+            &wt.path.to_string_lossy(),
             &sha,
         ]))?;
         if !add.success() {
@@ -50,11 +57,6 @@ impl<'a> Worktree<'a> {
                 failure(&add)
             )));
         }
-        let wt = Self {
-            repo: repo.to_path_buf(),
-            path,
-            runner,
-        };
         if wt.path.join(".gitmodules").exists() {
             let sub = runner.run(&Cmd::new("git", &wt.path).args([
                 "submodule",
@@ -99,6 +101,7 @@ pub fn resolve_ref(runner: &dyn Runner, repo: &Path, rev: &str) -> Result<String
     let out = runner.run(&Cmd::new("git", repo).args([
         "rev-parse",
         "--verify",
+        "--end-of-options",
         &format!("{rev}^{{commit}}"),
     ]))?;
     if !out.success() {
@@ -155,12 +158,40 @@ mod tests {
         }
         let cmds = runner.calls();
         assert_eq!(cmds.len(), 4);
-        assert_eq!(cmds[0].args, ["rev-parse", "--verify", "HEAD~1^{commit}"]);
+        assert_eq!(
+            cmds[0].args,
+            [
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                "HEAD~1^{commit}"
+            ]
+        );
         assert_eq!(cmds[1].args[..3], ["worktree", "add", "--detach"]);
         assert_eq!(cmds[2].args[..3], ["worktree", "remove", "--force"]);
         assert!(cmds[2].ignore_interrupt);
         assert_eq!(cmds[3].args, ["worktree", "prune"]);
         assert!(cmds[3].ignore_interrupt);
+    }
+
+    // AC6: interrupting `git worktree add` still triggers Drop cleanup.
+    #[test]
+    fn ac6_worktree_cleans_up_if_add_is_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::new([
+            ok("abcdef1234567890abcdef1234567890abcdef12\n"),
+            Err(Error::Interrupted),
+            ok(""),
+            ok(""),
+        ]);
+        let err = Worktree::create(&runner, dir.path(), dir.path(), "HEAD", "base")
+            .err()
+            .expect("must fail with Interrupted");
+        assert_eq!(err.exit_code(), 130);
+        let cmds = runner.calls();
+        assert_eq!(cmds.len(), 4);
+        assert_eq!(cmds[2].args[..3], ["worktree", "remove", "--force"]);
+        assert_eq!(cmds[3].args, ["worktree", "prune"]);
     }
 
     // AC2 (R26): dirty check ignores .temper/ and flags real changes.

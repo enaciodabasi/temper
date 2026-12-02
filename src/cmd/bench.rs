@@ -58,7 +58,7 @@ fn run_head_only(
         );
     }
 
-    let (noise, cpu) = probe_noise_and_cpu(runner, config, out);
+    let (noise, cpu) = probe_noise_and_cpu(runner, config, out)?;
     let run_opts = run::Options {
         repetitions: config.bench.repetitions.get(),
         filter: opts.filter,
@@ -142,7 +142,7 @@ fn run_compare(
         );
     }
 
-    let (noise, cpu) = probe_noise_and_cpu(runner, config, out);
+    let (noise, cpu) = probe_noise_and_cpu(runner, config, out)?;
     let run_opts = run::Options {
         repetitions: config.bench.repetitions.get(),
         filter: opts.filter,
@@ -272,7 +272,11 @@ fn build_and_discover(
     Ok((build, executables))
 }
 
-fn probe_noise_and_cpu(runner: &dyn Runner, config: &Config, out: &Path) -> (Noise, Option<u32>) {
+fn probe_noise_and_cpu(
+    runner: &dyn Runner,
+    config: &Config,
+    out: &Path,
+) -> Result<(Noise, Option<u32>)> {
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     let noise = Noise::probe(
         Path::new("/sys/devices/system/cpu"),
@@ -282,16 +286,18 @@ fn probe_noise_and_cpu(runner: &dyn Runner, config: &Config, out: &Path) -> (Noi
     for warning in noise.warnings() {
         eprintln!("temper bench: warning: {warning}; results may be noisy");
     }
-    let cpu = config.bench.cpu.filter(|_| {
-        let found = runner
-            .run(&Cmd::new("taskset", out).arg("--version"))
-            .is_ok_and(|o| o.success());
-        if !found {
-            eprintln!("temper bench: warning: taskset not found; runs are not pinned to a CPU");
-        }
-        found
-    });
-    (noise, cpu)
+    let cpu = match config.bench.cpu {
+        Some(c) => match runner.run(&Cmd::new("taskset", out).arg("--version")) {
+            Ok(o) if o.success() => Some(c),
+            Err(Error::Interrupted) => return Err(Error::Interrupted),
+            _ => {
+                eprintln!("temper bench: warning: taskset not found; runs are not pinned to a CPU");
+                None
+            }
+        },
+        None => None,
+    };
+    Ok((noise, cpu))
 }
 
 fn environment(
