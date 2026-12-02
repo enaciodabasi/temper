@@ -187,12 +187,18 @@ impl Report<'_> {
 
 /// Appends a Markdown table; cell text is escaped so it cannot break the row.
 fn table(md: &mut String, header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
-    // GitHub renders `<...>` as HTML and `\|` as a cell break, so escape both.
+    // GitHub renders `<...>` as HTML, `\|` as a cell break and `*p` as emphasis: escape them.
     let cell = |s: &str| {
-        s.replace('\\', "\\\\")
-            .replace('|', "\\|")
-            .replace('<', "&lt;")
-            .replace(['\r', '\n'], " ")
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            match c {
+                '\\' | '|' | '*' | '_' | '`' | '[' => out.extend(['\\', c]),
+                '<' => out.push_str("&lt;"),
+                '\r' | '\n' => out.push(' '),
+                c => out.push(c),
+            }
+        }
+        out
     };
     md.push_str(&format!(
         "| {} |\n|{}\n",
