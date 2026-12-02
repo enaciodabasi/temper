@@ -15,11 +15,17 @@ pub struct ToolInfo {
     pub version: String,
 }
 
-/// The SARIF log for `tools`, each with its own run even when it found nothing.
+/// The SARIF log for `tools`, each with its own run even when it found nothing. Every finding
+/// must come from one of `tools`; a finding from an unlisted tool would be left out.
 pub fn log(tools: &[ToolInfo], findings: &[Finding], source_root: &Path) -> Value {
     let root_uri = format!(
         "file://{}/",
         encode(&source_root.to_string_lossy()).trim_end_matches('/')
+    );
+    debug_assert!(
+        findings
+            .iter()
+            .all(|f| tools.iter().any(|t| t.name == f.tool))
     );
     let runs: Vec<Value> = tools
         .iter()

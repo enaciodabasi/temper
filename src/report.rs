@@ -141,7 +141,7 @@ impl Report<'_> {
                 vec![
                     state.into(),
                     level_str(f.level).into(),
-                    format!("`{location}`"),
+                    location,
                     rule,
                     f.message.clone(),
                 ]
@@ -178,7 +178,7 @@ impl Report<'_> {
                 .create(true)
                 .append(true)
                 .open(path)
-                .and_then(|mut f| f.write_all(md.as_bytes()))
+                .and_then(|mut f| write!(f, "\n{md}"))
                 .map_err(|e| Error::io(path, e))?;
         }
         Ok(())
@@ -187,7 +187,13 @@ impl Report<'_> {
 
 /// Appends a Markdown table; cell text is escaped so it cannot break the row.
 fn table(md: &mut String, header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
-    let cell = |s: &str| s.replace('|', "\\|").replace(['\r', '\n'], " ");
+    // GitHub renders `<...>` as HTML and `\|` as a cell break, so escape both.
+    let cell = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('|', "\\|")
+            .replace('<', "&lt;")
+            .replace(['\r', '\n'], " ")
+    };
     md.push_str(&format!(
         "| {} |\n|{}\n",
         header.join(" | "),
@@ -248,7 +254,12 @@ mod tests {
                 "bugprone-use-after-move",
                 "'v' used after it was moved",
             ),
-            raw("src/a.cpp", 3, "cert-err33-c", "return value | ignored"),
+            raw(
+                "src/a.cpp",
+                3,
+                "cert-err33-c",
+                r"return value | ignored by std::vector<int>::at \",
+            ),
             raw("src/a.cpp", 1, "style", "baselined one"),
         ];
         input[0].level = Level::Error;
@@ -302,7 +313,7 @@ mod tests {
         insta::assert_snapshot!("report_md", md);
         assert_eq!(
             fs::read_to_string(&summary).unwrap(),
-            format!("previous step\n{md}")
+            format!("previous step\n\n{md}")
         );
 
         let clean = Report {

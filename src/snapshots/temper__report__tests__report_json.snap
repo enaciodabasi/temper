@@ -34,7 +34,7 @@ expression: json
       "fingerprint": "6e6ff29f6599a3ad",
       "level": "warning",
       "line": 3,
-      "message": "return value | ignored",
+      "message": "return value | ignored by std::vector<int>::at \\",
       "path": "src/a.cpp",
       "rule_id": "cert-err33-c",
       "state": "new",

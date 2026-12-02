@@ -10,6 +10,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::compdb::normalize as normalize_path;
 use crate::config::Level;
 use crate::error::{Error, Result, Verdict};
 
@@ -94,9 +95,9 @@ impl Scope {
         let exclude = set
             .build()
             .map_err(|e| Error::Config(format!("static.exclude: {e}")))?;
-        let build_dirs = build_dirs.iter().map(|d| d.to_path_buf()).collect();
+        let build_dirs = build_dirs.iter().map(|d| normalize_path(d)).collect();
         Ok(Scope {
-            source_root: source_root.to_path_buf(),
+            source_root: normalize_path(source_root),
             build_dirs,
             exclude,
         })
@@ -104,7 +105,7 @@ impl Scope {
 
     /// The `/`-separated path relative to the source root, or `None` when out of scope.
     fn relative(&self, path: &Path) -> Option<String> {
-        let path = crate::compdb::normalize(&self.source_root.join(path));
+        let path = normalize_path(&self.source_root.join(path));
         if self.build_dirs.iter().any(|d| path.starts_with(d)) {
             return None;
         }
@@ -159,7 +160,9 @@ fn fingerprint(findings: &mut [Finding], source_root: &Path) {
     let mut occurrences: BTreeMap<(String, String, String, String), usize> = BTreeMap::new();
     for f in findings {
         let lines = files.entry(f.path.clone()).or_insert_with(|| {
-            let text = fs::read_to_string(source_root.join(&f.path)).unwrap_or_default();
+            // Lossy, so a stray Latin-1 byte does not blank every line of the file (R16).
+            let bytes = fs::read(source_root.join(&f.path)).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
             text.lines()
                 .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
                 .collect()
@@ -220,7 +223,7 @@ pub(crate) mod tests {
         let scope = Scope::new(
             Path::new("/p"),
             &[Path::new("/p/.temper/out")],
-            &["third_party/**".into()],
+            &["third_party/**".into(), "*.cpp".into()],
         )
         .unwrap();
         let input = vec![
@@ -231,6 +234,7 @@ pub(crate) mod tests {
             raw("/p/.temper/out/build/static/gen.cpp", 1, "r", "m"),
             raw("/p/third_party/lib/x.cpp", 2, "r", "m"),
             raw("/p/src/third_party.cpp", 2, "r", "m"),
+            raw("/p/x.cpp", 1, "r", "m"),
         ];
         let paths: Vec<_> = normalize(input, &scope)
             .into_iter()
@@ -276,6 +280,16 @@ pub(crate) mod tests {
         fs::write(&file, "x();\nx();\n").unwrap();
         let twins = fp(vec![raw("a.cpp", 1, "r", "m"), raw("a.cpp", 2, "r", "m")]);
         assert_ne!(twins[0], twins[1]);
+        // A file that is not valid UTF-8 still contributes its lines: a finding added above does
+        // not shift the occurrence of the old one.
+        fs::write(&file, b"// caf\xe9\nint *p = 0;\nreturn *p;\n").unwrap();
+        let before = fp(vec![raw("a.cpp", 3, "deref", "m")]);
+        fs::write(&file, b"// caf\xe9\n\n\nint *p = 0;\nreturn *p;\n").unwrap();
+        let after = fp(vec![
+            raw("a.cpp", 4, "deref", "m"),
+            raw("a.cpp", 5, "deref", "m"),
+        ]);
+        assert_eq!(before[0], after[1]);
         // An unreadable file still yields a fingerprint.
         assert_eq!(fp(vec![raw("missing.cpp", 1, "r", "m")])[0].len(), 16);
     }

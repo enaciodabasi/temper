@@ -27,9 +27,9 @@ Exit code 3. Generated 2026-12-02T13:05:06Z.
 
 | State | Level | Location | Rule | Message |
 |---|---|---|---|---|
-| new | error | `src/b.cpp:7:5` | clang-tidy: bugprone-use-after-move | 'v' used after it was moved |
-| new | warning | `src/a.cpp:3:5` | cppcheck: cert-err33-c | return value \| ignored |
-| baselined | warning | `src/a.cpp:1:5` | clang-tidy: style | baselined one |
+| new | error | src/b.cpp:7:5 | clang-tidy: bugprone-use-after-move | 'v' used after it was moved |
+| new | warning | src/a.cpp:3:5 | cppcheck: cert-err33-c | return value \| ignored by std::vector&lt;int>::at \\ |
+| baselined | warning | src/a.cpp:1:5 | clang-tidy: style | baselined one |
 
 ## Tool errors
 
