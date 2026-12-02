@@ -1,6 +1,7 @@
 //! Dynamic analysis: builds each profile, runs its CTest suite, and turns sanitizer reports and
 //! failed tests into findings (R20, R21, R22, R23).
 
+pub mod coverage;
 pub mod ctest;
 pub mod sanitizer_log;
 
@@ -15,7 +16,7 @@ use crate::build::{self, Profile};
 use crate::config::{Config, DynamicProfile, Level};
 use crate::error::{Error, Result};
 use crate::exec::{Cmd, Runner};
-use crate::findings::{RawFinding, ToolError};
+use crate::findings::{RawFinding, Scope, ToolError};
 use crate::project::Project;
 use crate::toolchain::Probes;
 
@@ -40,6 +41,10 @@ pub struct Output {
     /// Reports with no frame inside the project, at their top frame (absolute path, if any).
     pub external: Vec<RawFinding>,
     pub errors: Vec<ToolError>,
+    /// Project coverage, from the `coverage` profile (R24).
+    pub coverage: Option<coverage::Coverage>,
+    /// Why the profile did not run, shown in place of its compiler version in the report.
+    pub skipped: Option<String>,
 }
 
 pub fn build_profile(profile: DynamicProfile) -> Profile {
@@ -61,12 +66,43 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         jobs: ctx.jobs,
     };
     let name = build_profile(profile).name();
-    let build = build::prepare(&build_ctx, build_profile(profile))?;
     let log_dir = ctx.out.join("logs").join(name);
+    let with_coverage = profile == DynamicProfile::Coverage;
+    let build = match build::prepare(&build_ctx, build_profile(profile)) {
+        // A project that forces another compiler cannot build with clang's coverage flags, so
+        // the profile is skipped rather than failed (T9 AC2).
+        result if with_coverage => {
+            let log = fs::read(log_dir.join("build.log")).unwrap_or_default();
+            match coverage::compiler_id(&String::from_utf8_lossy(&log)) {
+                Some(id) if !id.contains("Clang") => {
+                    let skipped = Some(format!("skipped: needs clang, project compiler is {id}"));
+                    return Ok(Output {
+                        skipped,
+                        ..Output::default()
+                    });
+                }
+                _ => result?,
+            }
+        }
+        result => result?,
+    };
     clear_logs(&log_dir)?;
 
-    let sanitize = profile != DynamicProfile::Coverage;
-    let cmd = ctest::command(&build, &log_dir, &ctx.config.dynamic, ctx.jobs, sanitize);
+    let profiles = log_dir.join("profraw");
+    let mut cmd = ctest::command(
+        &build,
+        &log_dir,
+        &ctx.config.dynamic,
+        ctx.jobs,
+        !with_coverage,
+    );
+    if with_coverage {
+        fs::create_dir_all(&profiles).map_err(|e| Error::io(&profiles, e))?;
+        cmd = cmd.env(
+            "LLVM_PROFILE_FILE",
+            profiles.join("%p-%m.profraw").to_string_lossy(),
+        );
+    }
     let run = ctx.runner.run(&cmd)?;
     let text = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
     if !run.success() && ctest::no_tests(&text) {
@@ -94,7 +130,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
             Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
         }
     }
-    let executables = if failed.is_empty() {
+    let executables = if failed.is_empty() && !with_coverage {
         BTreeMap::new()
     } else {
         let show = Cmd::new("ctest", &log_dir).args([
@@ -111,17 +147,34 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         message,
     };
     output.errors.extend(error.map(tool_error));
+    if with_coverage {
+        // Only instrumented executables from the build count, not commands such as `cmake -E`.
+        let mut binaries: Vec<PathBuf> = executables
+            .into_values()
+            .filter(|p| p.starts_with(&build))
+            .collect();
+        binaries.sort();
+        binaries.dedup();
+        let scope = Scope::new(ctx.source, &[ctx.out], &[])?;
+        match coverage::collect(ctx.runner, &profiles, &binaries, &scope)? {
+            Ok(coverage) => output.coverage = Some(coverage),
+            Err(message) => output.errors.push(tool_error(message)),
+        }
+    }
     Ok(output)
 }
 
-/// Deletes the reports and JUnit file of an earlier run, so they do not count again.
+/// Deletes the reports, JUnit file and coverage profiles of an earlier run, so they do not count
+/// again.
 fn clear_logs(dir: &Path) -> Result<()> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(());
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ctest::JUNIT || ctest::LOG_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        if name == "profraw" {
+            fs::remove_dir_all(entry.path()).map_err(|e| Error::io(entry.path(), e))?;
+        } else if name == ctest::JUNIT || ctest::LOG_PREFIXES.iter().any(|p| name.starts_with(p)) {
             fs::remove_file(entry.path()).map_err(|e| Error::io(entry.path(), e))?;
         }
     }
@@ -168,7 +221,7 @@ pub fn classify(
     profile: &str,
     reports: &[(String, Report)],
     failed: &[(String, String)],
-    executables: &BTreeMap<String, String>,
+    executables: &BTreeMap<String, PathBuf>,
     source: &Path,
     out: &Path,
 ) -> Output {
@@ -205,7 +258,8 @@ pub fn classify(
     for (test, why) in failed {
         let reported = executables
             .get(test)
-            .is_some_and(|exe| reports.iter().any(|(e, _)| e == exe));
+            .and_then(|exe| exe.file_name())
+            .is_some_and(|exe| reports.iter().any(|(e, _)| exe == e.as_str()));
         if !reported {
             output.findings.push(finding(
                 "test-failure",
@@ -252,8 +306,8 @@ mod tests {
             ("plain".to_owned(), "Timeout".to_owned()),
         ];
         let exes = BTreeMap::from([
-            ("uaf".to_owned(), "uaf_test".to_owned()),
-            ("plain".to_owned(), "cmake".to_owned()),
+            ("uaf".to_owned(), PathBuf::from("/p/build/uaf_test")),
+            ("plain".to_owned(), PathBuf::from("/usr/bin/cmake")),
         ]);
         let out = classify(
             "asan-ubsan",

@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::dynamic::coverage::Coverage;
 use crate::error::{Error, Result, Verdict};
 use crate::findings::{Finding, State, ToolError, level_str};
 use crate::sarif::ToolInfo;
@@ -25,6 +26,8 @@ pub struct Report<'a> {
     pub tool_errors: &'a [ToolError],
     /// From [`timestamp`]; injected so that tests stay deterministic.
     pub generated_at: &'a str,
+    /// Project coverage, when the `coverage` profile ran (R24).
+    pub coverage: Option<&'a Coverage>,
 }
 
 impl Report<'_> {
@@ -82,7 +85,7 @@ impl Report<'_> {
             .iter()
             .map(|&(k, v)| (k.to_owned(), v.into()))
             .collect();
-        json!({
+        let mut json = json!({
             "schema_version": SCHEMA_VERSION,
             "command": self.command,
             "verdict": self.verdict_name(),
@@ -93,7 +96,11 @@ impl Report<'_> {
             "counts": counts,
             "findings": self.sorted(),
             "tool_errors": self.tool_errors,
-        })
+        });
+        if let Some(coverage) = self.coverage {
+            json["coverage"] = coverage.json();
+        }
+        json
     }
 
     pub fn markdown(&self) -> String {
@@ -126,6 +133,23 @@ impl Report<'_> {
                 .iter()
                 .map(|(k, v)| vec![k.clone(), v.clone()]),
         );
+        if let Some(c) = self.coverage {
+            md.push_str("\n## Coverage\n\n");
+            let total = vec![
+                "Total".to_owned(),
+                c.lines.describe(),
+                c.functions.describe(),
+            ];
+            let files = c
+                .files
+                .iter()
+                .map(|f| vec![f.path.clone(), f.lines.describe(), f.functions.describe()]);
+            table(
+                &mut md,
+                &["File", "Lines", "Functions"],
+                std::iter::once(total).chain(files),
+            );
+        }
         if !self.findings.is_empty() {
             md.push_str("\n## Findings\n\n");
             let rows = self.sorted().into_iter().map(|f| {
@@ -308,6 +332,7 @@ mod tests {
             findings: &findings,
             tool_errors: &errors,
             generated_at: "2026-12-02T13:05:06Z",
+            coverage: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();

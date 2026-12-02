@@ -41,14 +41,27 @@ pub fn run(
 
     let (mut raw, mut external, mut tool_errors, mut tools) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut coverage = None;
     for &profile in profiles {
         let output = dynamic::run(&ctx, profile)?;
         raw.extend(output.findings);
         external.extend(output.external);
         tool_errors.extend(output.errors);
+        coverage = coverage.or(output.coverage);
+        if let Some(why) = &output.skipped {
+            let gate = if config.dynamic.min_line_coverage.is_some() {
+                "; min_line_coverage not applied"
+            } else {
+                ""
+            };
+            eprintln!(
+                "temper dynamic: {} profile {why}{gate}",
+                dynamic::build_profile(profile).name()
+            );
+        }
         tools.push(ToolInfo {
             name: dynamic::build_profile(profile).name().into(),
-            version: compiler(&probes, profile),
+            version: output.skipped.unwrap_or_else(|| compiler(&probes, profile)),
         });
     }
 
@@ -56,7 +69,16 @@ pub fn run(
     let mut findings = findings::normalize(raw, &scope);
     findings.extend(external.into_iter().map(external_finding));
     // Every report and failed test is an error-level finding, so any finding fails the gate (R22).
-    let verdict = findings::gate(&findings, Level::Note);
+    let mut verdict = findings::gate(&findings, Level::Note);
+    if let (Some(min), Some(c)) = (config.dynamic.min_line_coverage, &coverage) {
+        if c.lines.percent() < min {
+            eprintln!(
+                "temper dynamic: line coverage {} is below dynamic.min_line_coverage {min}%",
+                c.lines.describe()
+            );
+            verdict = Verdict::GateFailed;
+        }
+    }
 
     let dir = out.join("dynamic");
     fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
@@ -74,6 +96,7 @@ pub fn run(
         findings: &findings,
         tool_errors: &tool_errors,
         generated_at: &report::timestamp(SystemTime::now()),
+        coverage: coverage.as_ref(),
     };
     report.write(&out, report::step_summary().as_deref())?;
     eprintln!(
