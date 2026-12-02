@@ -89,53 +89,36 @@ pub fn compare(
         .map(|(name, (executable, mut b, mut h))| {
             b.sort_by(f64::total_cmp);
             h.sort_by(f64::total_cmp);
-            let (samples_base, samples_head) = (b.len(), h.len());
-            match (b.is_empty(), h.is_empty()) {
-                (true, false) => BenchVerdict {
-                    benchmark: name.to_owned(),
-                    executable,
-                    median_base: None,
-                    median_head: Some(median(&h)),
-                    delta_pct: None,
-                    p_value: None,
-                    class: Class::Added,
-                    samples_base,
-                    samples_head,
-                },
-                (false, true) => BenchVerdict {
-                    benchmark: name.to_owned(),
-                    executable,
-                    median_base: Some(median(&b)),
-                    median_head: None,
-                    delta_pct: None,
-                    p_value: None,
-                    class: Class::Removed,
-                    samples_base,
-                    samples_head,
-                },
-                (false, false) => {
-                    let mb = median(&b);
-                    let mh = median(&h);
-                    let delta_pct = if mb > 0.0 {
+            let median_base = (!b.is_empty()).then(|| median(&b));
+            let median_head = (!h.is_empty()).then(|| median(&h));
+            let (delta_pct, p_value, class) = match (median_base, median_head) {
+                (None, Some(_)) => (None, None, Class::Added),
+                (Some(_), None) => (None, None, Class::Removed),
+                (Some(mb), Some(mh)) => {
+                    let delta = if mb > 0.0 {
                         (mh - mb) / mb * 100.0
                     } else {
                         0.0
                     };
-                    let p_value = stats::mann_whitney_u(&b, &h).p_value;
-                    let class = classify(p_value, delta_pct, alpha, threshold_pct);
-                    BenchVerdict {
-                        benchmark: name.to_owned(),
-                        executable,
-                        median_base: Some(mb),
-                        median_head: Some(mh),
-                        delta_pct: Some(delta_pct),
-                        p_value: Some(p_value),
-                        class,
-                        samples_base,
-                        samples_head,
-                    }
+                    let p = stats::mann_whitney_u(&b, &h).p_value;
+                    (
+                        Some(delta),
+                        Some(p),
+                        classify(p, delta, alpha, threshold_pct),
+                    )
                 }
-                (true, true) => unreachable!("grouped entry always has at least one sample"),
+                (None, None) => unreachable!("grouped entry always has at least one sample"),
+            };
+            BenchVerdict {
+                benchmark: name.to_owned(),
+                executable,
+                median_base,
+                median_head,
+                delta_pct,
+                p_value,
+                class,
+                samples_base: b.len(),
+                samples_head: h.len(),
             }
         })
         .collect()

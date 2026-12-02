@@ -75,25 +75,16 @@ fn run_head_only(
         version = version.or(v);
     }
     let benchmarks = bench::summarize(&samples);
-
-    let tools = [ToolInfo {
-        name: "google-benchmark".into(),
-        version: version.unwrap_or_else(|| "unknown".into()),
-    }];
-    let env = environment(&noise, config.bench.cpu, cpu);
-    let report = Report {
-        command: "bench",
-        verdict: Verdict::Pass,
-        tools: &tools,
-        environment: &env,
-        findings: &[],
-        tool_errors: &[],
-        generated_at: &report::timestamp(SystemTime::now()),
-        coverage: None,
-        benchmarks: Some(&benchmarks),
-        comparison: None,
-    };
-    report.write(out, report::step_summary().as_deref())?;
+    write_report(
+        out,
+        Verdict::Pass,
+        version,
+        &noise,
+        config.bench.cpu,
+        cpu,
+        Some(&benchmarks),
+        None,
+    )?;
     eprintln!(
         "temper bench: {} benchmarks; report in {}",
         benchmarks.len(),
@@ -206,24 +197,16 @@ fn run_compare(
         );
     }
     let verdict = compare::gate(&verdicts);
-    let tools = [ToolInfo {
-        name: "google-benchmark".into(),
-        version: version.unwrap_or_else(|| "unknown".into()),
-    }];
-    let env = environment(&noise, config.bench.cpu, cpu);
-    let report = Report {
-        command: "bench",
+    write_report(
+        out,
         verdict,
-        tools: &tools,
-        environment: &env,
-        findings: &[],
-        tool_errors: &[],
-        generated_at: &report::timestamp(SystemTime::now()),
-        coverage: None,
-        benchmarks: None,
-        comparison: Some(&verdicts),
-    };
-    report.write(out, report::step_summary().as_deref())?;
+        version,
+        &noise,
+        config.bench.cpu,
+        cpu,
+        None,
+        Some(&verdicts),
+    )?;
     let regressions = verdicts
         .iter()
         .filter(|v| v.class == Class::Regression)
@@ -234,6 +217,37 @@ fn run_compare(
         out.join("bench/report.md").display()
     );
     Ok(verdict)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_report(
+    out: &Path,
+    verdict: Verdict,
+    version: Option<String>,
+    noise: &Noise,
+    configured_cpu: Option<u32>,
+    effective_cpu: Option<u32>,
+    benchmarks: Option<&[bench::Benchmark]>,
+    comparison: Option<&[compare::BenchVerdict]>,
+) -> Result<()> {
+    let tools = [ToolInfo {
+        name: "google-benchmark".into(),
+        version: version.unwrap_or_else(|| "unknown".into()),
+    }];
+    let env = environment(noise, configured_cpu, effective_cpu);
+    Report {
+        command: "bench",
+        verdict,
+        tools: &tools,
+        environment: &env,
+        findings: &[],
+        tool_errors: &[],
+        generated_at: &report::timestamp(SystemTime::now()),
+        coverage: None,
+        benchmarks,
+        comparison,
+    }
+    .write(out, report::step_summary().as_deref())
 }
 
 fn build_and_discover(
