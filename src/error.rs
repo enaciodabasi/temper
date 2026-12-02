@@ -2,15 +2,6 @@
 
 use std::path::PathBuf;
 
-/// Exit code when every gate passes.
-pub const EXIT_PASS: u8 = 0;
-/// Exit code when a gate fails.
-pub const EXIT_GATE_FAILED: u8 = 1;
-/// Exit code for a usage or configuration error.
-pub const EXIT_USAGE: u8 = 2;
-/// Exit code for an environment, tool or build error.
-pub const EXIT_ENVIRONMENT: u8 = 3;
-
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
@@ -40,11 +31,11 @@ impl Error {
         }
     }
 
-    /// The process exit code for this error (R4).
+    /// The process exit code for this error (R4): 2 usage or config, 3 environment.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Error::Usage(_) | Error::Config(_) => EXIT_USAGE,
-            Error::Environment(_) | Error::Io { .. } => EXIT_ENVIRONMENT,
+            Error::Usage(_) | Error::Config(_) => 2,
+            Error::Environment(_) | Error::Io { .. } => 3,
         }
     }
 }
@@ -57,11 +48,11 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// The process exit code for this verdict (R4).
+    /// The process exit code for this verdict (R4): 0 pass, 1 gate failed.
     pub fn exit_code(self) -> u8 {
         match self {
-            Verdict::Pass => EXIT_PASS,
-            Verdict::GateFailed => EXIT_GATE_FAILED,
+            Verdict::Pass => 0,
+            Verdict::GateFailed => 1,
         }
     }
 }
