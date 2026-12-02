@@ -5,6 +5,8 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -119,4 +121,245 @@ fn ac1_configured_target_runs_and_its_failure_exits_3() {
     assert!(stderr.contains("tool"), "{stderr}");
     let log = fs::read_to_string(project.path().join(".temper/out/commands.log")).unwrap();
     assert!(!log.contains("sum_bench --benchmark"), "{log}");
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("failed to start git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn git_bench_project(config: &str) -> tempfile::TempDir {
+    let project = bench_project(config);
+    let root = project.path();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    project
+}
+
+fn worktree_count(root: &Path) -> usize {
+    git(root, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter(|l| l.starts_with("worktree "))
+        .count()
+}
+
+// AC1 (R2), AC2 (R26), AC3 (R27), AC4 (R28), AC5 (R31): comparing two commits builds both in
+// worktrees, alternates rounds, detects a regression (exit 1), lists added/removed benchmarks
+// without gating on them, and removes all worktrees before exit.
+#[test]
+fn ac1_ac2_ac3_ac4_ac5_compare_detects_regression_and_added_removed() {
+    if !have_tools() {
+        return;
+    }
+    let project = git_bench_project(
+        "[bench]\nrepetitions = 4\nrounds = 3\nalpha = 0.05\nthreshold_pct = 5.0\n",
+    );
+    let root = project.path();
+
+    // Second commit: make BM_Copy ~16x slower, remove BM_Sum/64, add BM_New.
+    let updated = r#"#include <benchmark/benchmark.h>
+
+#include <numeric>
+#include <vector>
+
+static void BM_Sum(benchmark::State& state) {
+    std::vector<int> v(static_cast<std::size_t>(state.range(0)), 1);
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(std::accumulate(v.begin(), v.end(), 0));
+    }
+}
+BENCHMARK(BM_Sum)->Arg(4096);
+
+static void BM_Copy(benchmark::State& state) {
+    std::vector<int> v(4096, 1);
+    for (auto _ : state) {
+        std::vector<int> copy = v;
+        benchmark::DoNotOptimize(copy.data());
+    }
+}
+BENCHMARK(BM_Copy);
+
+static void BM_New(benchmark::State& state) {
+    std::vector<int> v(128, 1);
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(v.size());
+    }
+}
+BENCHMARK(BM_New);
+"#;
+    fs::write(root.join("sum_bench.cpp"), updated).unwrap();
+    git(root, &["add", "sum_bench.cpp"]);
+    git(
+        root,
+        &[
+            "commit",
+            "-m",
+            "regress BM_Copy, remove BM_Sum/64, add BM_New",
+        ],
+    );
+
+    let out = temper(root, &["bench", "--base", "HEAD~1", "--head", "HEAD"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+
+    // AC1, AC2: worktrees removed and nothing written outside .temper/ (except summary.md).
+    assert_eq!(worktree_count(root), 1);
+    let status = git(root, &["status", "--porcelain"]);
+    for line in status.lines() {
+        let path = line.get(3..).unwrap_or(line);
+        assert!(
+            path.starts_with(".temper/") || path == "summary.md",
+            "unexpected file in repo: {line}"
+        );
+    }
+
+    // AC2: alternating order across 3 rounds (base, head, head, base, base, head).
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    let sides: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("--benchmark_format=json"))
+        .map(|l| if l.contains("base") { "base" } else { "head" })
+        .collect();
+    assert_eq!(
+        sides,
+        ["base", "head", "head", "base", "base", "head"],
+        "{log}"
+    );
+
+    // AC3, AC4, AC5: report holds comparison verdicts, exactly one regression, added & removed.
+    let text = fs::read_to_string(root.join(".temper/out/bench/report.json")).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["verdict"], "fail", "{report:#}");
+    assert_eq!(report["exit_code"], 1, "{report:#}");
+    let rows = report["comparison"].as_array().unwrap();
+    let find = |name: &str| {
+        rows.iter()
+            .find(|r| r["benchmark"] == name)
+            .unwrap_or_else(|| panic!("missing {name} in {rows:?}"))
+    };
+
+    let regressions: Vec<_> = rows.iter().filter(|r| r["class"] == "regression").collect();
+    assert_eq!(regressions.len(), 1, "{rows:#?}");
+    let copy = find("BM_Copy");
+    assert_eq!(copy["class"], "regression");
+    assert!(copy["median_base"].as_f64().unwrap() > 0.0);
+    assert!(copy["median_head"].as_f64().unwrap() > copy["median_base"].as_f64().unwrap());
+    assert!(copy["delta_pct"].as_f64().unwrap() > 5.0);
+    assert!(copy["p_value"].as_f64().unwrap() < 0.05);
+
+    let removed = find("BM_Sum/64");
+    assert_eq!(removed["class"], "removed");
+    assert!(removed["median_base"].as_f64().unwrap() > 0.0);
+    assert!(removed["median_head"].is_null());
+
+    let added = find("BM_New");
+    assert_eq!(added["class"], "added");
+    assert!(added["median_base"].is_null());
+    assert!(added["median_head"].as_f64().unwrap() > 0.0);
+
+    let md = fs::read_to_string(root.join(".temper/out/bench/report.md")).unwrap();
+    assert!(md.contains("## Benchmark comparison"), "{md}");
+    assert!(md.contains("regression"), "{md}");
+    assert!(md.contains("added"), "{md}");
+    assert!(md.contains("removed"), "{md}");
+}
+
+// AC2 (R26), AC5 (R31): omitting --head uses the working tree, warns when dirty, and added
+// benchmarks do not fail the gate.
+#[test]
+fn ac2_ac5_dirty_working_tree_warns_and_added_does_not_gate() {
+    if !have_tools() {
+        return;
+    }
+    let project = git_bench_project("[bench]\nrepetitions = 2\nrounds = 2\n");
+    let root = project.path();
+
+    // Dirty the working tree with an added benchmark only.
+    let mut src = fs::read_to_string(root.join("sum_bench.cpp")).unwrap();
+    src.push_str(
+        "\nstatic void BM_Extra(benchmark::State& s) { for (auto _ : s) {} }\nBENCHMARK(BM_Extra);\n",
+    );
+    fs::write(root.join("sum_bench.cpp"), src).unwrap();
+
+    let out = temper(
+        root,
+        &["bench", "--base", "HEAD", "--filter", "BM_Extra|BM_Sum/64"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.to_lowercase().contains("uncommitted") || stderr.to_lowercase().contains("dirty"),
+        "expected dirty working tree warning: {stderr}"
+    );
+    assert_eq!(worktree_count(root), 1);
+
+    let text = fs::read_to_string(root.join(".temper/out/bench/report.json")).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["verdict"], "pass", "{report:#}");
+    let rows = report["comparison"].as_array().unwrap();
+    let extra = rows
+        .iter()
+        .find(|r| r["benchmark"] == "BM_Extra")
+        .unwrap_or_else(|| panic!("missing BM_Extra in {rows:?}"));
+    assert_eq!(extra["class"], "added");
+}
+
+// AC6: SIGINT removes all created worktrees and exits with code 130.
+#[test]
+fn ac6_sigint_cleans_up_worktrees_and_exits_130() {
+    if !have_tools() {
+        return;
+    }
+    let project = git_bench_project("[bench]\nrepetitions = 5\nrounds = 3\n");
+    let root = project.path();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(["bench", "--base", "HEAD"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to start temper");
+
+    // Wait until temper creates a worktree under .temper/out/worktrees/.
+    let wt_dir = root.join(".temper/out/worktrees");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut created = false;
+    while Instant::now() < deadline {
+        if let Ok(mut entries) = fs::read_dir(&wt_dir) {
+            if entries.next().is_some() {
+                created = true;
+                break;
+            }
+        }
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(created, "temper exited before creating a worktree");
+
+    let pid = child.id().to_string();
+    let kill = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(kill.success(), "failed to send SIGINT");
+
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{stderr}");
+    assert_eq!(worktree_count(root), 1, "worktree left behind after SIGINT");
 }

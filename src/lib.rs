@@ -132,13 +132,17 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             cmd::dynamic::run(&project, &config, &out, &runner, profiles, jobs)
         }
         Command::Bench { base, head, filter } => {
-            if base.is_some() || head.is_some() {
-                return Err(Error::Usage(
-                    "temper bench --base and --head are not available yet".into(),
-                ));
+            if base.is_none() && head.is_some() {
+                return Err(Error::Usage("--head requires --base".into()));
             }
             toolchain::require(&runner, &project.root, "bench", &toolchain::bench_needs())?;
-            cmd::bench::run(&project, &config, &out, &runner, filter.as_deref(), jobs)
+            let opts = cmd::bench::Options {
+                base: base.as_deref(),
+                head: head.as_deref(),
+                filter: filter.as_deref(),
+                jobs,
+            };
+            cmd::bench::run(&project, &config, &out, &runner, &opts)
         }
     }
 }

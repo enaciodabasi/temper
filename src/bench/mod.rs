@@ -1,13 +1,32 @@
 //! Benchmarks: discovers Google Benchmark executables, runs them, and summarizes the repetitions
 //! per benchmark (R25, R29, R30).
 
+pub mod compare;
 pub mod discover;
 pub mod noise;
 pub mod run;
+pub mod stats;
+pub mod worktree;
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
+
+/// Which side of a base-versus-head comparison produced a sample (R26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Base,
+    Head,
+}
+
+impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Base => "base",
+            Side::Head => "head",
+        }
+    }
+}
 
 /// One repetition of one benchmark.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +86,7 @@ pub fn summarize(samples: &[Sample]) -> Vec<Benchmark> {
 }
 
 /// The median of sorted, non-empty `times`.
-fn median(times: &[f64]) -> f64 {
+pub(crate) fn median(times: &[f64]) -> f64 {
     let mid = times.len() / 2;
     if times.len() % 2 == 0 {
         (times[mid - 1] + times[mid]) / 2.0
