@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::bench::Benchmark;
 use crate::dynamic::coverage::Coverage;
 use crate::error::{Error, Result, Verdict};
 use crate::findings::{Finding, State, ToolError, level_str};
@@ -28,6 +29,8 @@ pub struct Report<'a> {
     pub generated_at: &'a str,
     /// Project coverage, when the `coverage` profile ran (R24).
     pub coverage: Option<&'a Coverage>,
+    /// Benchmark summaries, from `temper bench` (R29).
+    pub benchmarks: Option<&'a [Benchmark]>,
 }
 
 impl Report<'_> {
@@ -100,6 +103,9 @@ impl Report<'_> {
         if let Some(coverage) = self.coverage {
             json["coverage"] = coverage.json();
         }
+        if let Some(benchmarks) = self.benchmarks {
+            json["benchmarks"] = benchmarks.iter().map(Benchmark::json).collect();
+        }
         json
     }
 
@@ -149,6 +155,20 @@ impl Report<'_> {
                 &["File", "Lines", "Functions"],
                 std::iter::once(total).chain(files),
             );
+        }
+        if let Some(benchmarks) = self.benchmarks {
+            md.push_str("\n## Benchmarks\n\n");
+            let rows = benchmarks.iter().map(|b| {
+                vec![
+                    b.name.clone(),
+                    b.executable.clone(),
+                    format!("{:.1} ns", b.median_ns),
+                    format!("{:.2}%", b.cv * 100.0),
+                    b.repetitions.to_string(),
+                ]
+            });
+            let header = ["Benchmark", "Executable", "Median", "CV", "Repetitions"];
+            table(&mut md, &header, rows);
         }
         if !self.findings.is_empty() {
             md.push_str("\n## Findings\n\n");
@@ -333,6 +353,7 @@ mod tests {
             tool_errors: &errors,
             generated_at: "2026-12-02T13:05:06Z",
             coverage: None,
+            benchmarks: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();

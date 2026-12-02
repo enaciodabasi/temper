@@ -97,6 +97,7 @@ pub fn run(
         tool_errors: &tool_errors,
         generated_at: &report::timestamp(SystemTime::now()),
         coverage: coverage.as_ref(),
+        benchmarks: None,
     };
     report.write(&out, report::step_summary().as_deref())?;
     eprintln!(

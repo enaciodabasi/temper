@@ -1,0 +1,12 @@
+{
+ "reply": {
+  "codemodel-v2": {
+   "jsonFile": "codemodel-v2-0a04410a5826aa5d8158.json",
+   "kind": "codemodel",
+   "version": {
+    "major": 2,
+    "minor": 12
+   }
+  }
+ }
+}
