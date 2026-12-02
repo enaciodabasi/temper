@@ -7,7 +7,8 @@ use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,20 @@ const POLL: Duration = Duration::from_millis(10);
 /// open must not hang temper.
 const PIPE_GRACE: Duration = Duration::from_secs(1);
 
+static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+/// Shared flag set by the SIGINT/SIGTERM signal handler.
+pub fn interrupt_flag() -> Arc<AtomicBool> {
+    Arc::clone(INTERRUPTED.get_or_init(|| Arc::new(AtomicBool::new(false))))
+}
+
+/// True once SIGINT or SIGTERM has been received.
+pub fn is_interrupted() -> bool {
+    INTERRUPTED
+        .get()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
 /// One external command: a program and its argument vector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cmd {
@@ -31,6 +46,8 @@ pub struct Cmd {
     pub env: Vec<(String, String)>,
     /// Kill the process when it runs longer than this.
     pub timeout: Option<Duration>,
+    /// Run even after SIGINT/SIGTERM (used for cleanup such as removing git worktrees).
+    pub ignore_interrupt: bool,
 }
 
 impl Cmd {
@@ -41,6 +58,7 @@ impl Cmd {
             cwd: cwd.into(),
             env: Vec::new(),
             timeout: None,
+            ignore_interrupt: false,
         }
     }
 
@@ -61,6 +79,11 @@ impl Cmd {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    pub fn ignore_interrupt(mut self) -> Self {
+        self.ignore_interrupt = true;
         self
     }
 
@@ -128,6 +151,9 @@ impl ProcessRunner {
 
 impl Runner for ProcessRunner {
     fn run(&self, cmd: &Cmd) -> Result<Output> {
+        if !cmd.ignore_interrupt && is_interrupted() {
+            return Err(Error::Interrupted);
+        }
         let start = Instant::now();
         let result = execute(cmd);
         let status = match &result {
@@ -135,6 +161,7 @@ impl Runner for ProcessRunner {
             Ok(out) => out
                 .status
                 .map_or_else(|| "signal".to_owned(), |c| c.to_string()),
+            Err(Error::Interrupted) => "interrupted".to_owned(),
             Err(_) => "not-started".to_owned(),
         };
         let logged = self.append_log(cmd, start.elapsed(), &status);
@@ -158,31 +185,44 @@ fn execute(cmd: &Cmd) -> Result<Output> {
         .map_err(|e| Error::Environment(format!("cannot start {}: {e}", cmd.program)))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let (status, timed_out) = wait(&mut child, cmd.timeout)
+    let (status, timed_out, interrupted) = wait(&mut child, cmd.timeout, cmd.ignore_interrupt)
         .map_err(|e| Error::Environment(format!("waiting for {}: {e}", cmd.program)))?;
     let grace = Instant::now() + PIPE_GRACE;
-    Ok(Output {
+    let output = Output {
         status: status.code(),
         stdout: collect(stdout, grace),
         stderr: collect(stderr, grace),
         duration: start.elapsed(),
         timed_out,
-    })
+    };
+    if interrupted {
+        return Err(Error::Interrupted);
+    }
+    Ok(output)
 }
 
-fn wait(child: &mut Child, timeout: Option<Duration>) -> std::io::Result<(ExitStatus, bool)> {
-    let Some(limit) = timeout else {
-        return Ok((child.wait()?, false));
-    };
-    let deadline = Instant::now() + limit;
+fn wait(
+    child: &mut Child,
+    timeout: Option<Duration>,
+    ignore_interrupt: bool,
+) -> std::io::Result<(ExitStatus, bool, bool)> {
+    let deadline = timeout.map(|limit| Instant::now() + limit);
+    let check_interrupt = !ignore_interrupt && INTERRUPTED.get().is_some();
+    if deadline.is_none() && !check_interrupt {
+        return Ok((child.wait()?, false, false));
+    }
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok((status, false));
+            return Ok((status, false, false));
         }
-        if Instant::now() >= deadline {
+        if check_interrupt && is_interrupted() {
+            let _ = child.kill();
+            return Ok((child.wait()?, false, true));
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
             // Fails only when the process has already exited; `wait` then reaps it.
             let _ = child.kill();
-            return Ok((child.wait()?, true));
+            return Ok((child.wait()?, true, false));
         }
         thread::sleep(POLL);
     }

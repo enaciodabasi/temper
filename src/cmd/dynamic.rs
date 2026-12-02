@@ -98,6 +98,7 @@ pub fn run(
         generated_at: &report::timestamp(SystemTime::now()),
         coverage: coverage.as_ref(),
         benchmarks: None,
+        comparison: None,
     };
     report.write(&out, report::step_summary().as_deref())?;
     eprintln!(

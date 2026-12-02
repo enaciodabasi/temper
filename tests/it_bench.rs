@@ -295,7 +295,10 @@ fn ac2_ac5_dirty_working_tree_warns_and_added_does_not_gate() {
     );
     fs::write(root.join("sum_bench.cpp"), src).unwrap();
 
-    let out = temper(root, &["bench", "--base", "HEAD", "--filter", "BM_Extra"]);
+    let out = temper(
+        root,
+        &["bench", "--base", "HEAD", "--filter", "BM_Extra|BM_Sum/64"],
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(
@@ -308,9 +311,11 @@ fn ac2_ac5_dirty_working_tree_warns_and_added_does_not_gate() {
     let report: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(report["verdict"], "pass", "{report:#}");
     let rows = report["comparison"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{rows:#?}");
-    assert_eq!(rows[0]["benchmark"], "BM_Extra");
-    assert_eq!(rows[0]["class"], "added");
+    let extra = rows
+        .iter()
+        .find(|r| r["benchmark"] == "BM_Extra")
+        .unwrap_or_else(|| panic!("missing BM_Extra in {rows:?}"));
+    assert_eq!(extra["class"], "added");
 }
 
 // AC6: SIGINT removes all created worktrees and exits with code 130.

@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::bench::Benchmark;
+use crate::bench::compare::BenchVerdict;
 use crate::dynamic::coverage::Coverage;
 use crate::error::{Error, Result, Verdict};
 use crate::findings::{Finding, State, ToolError, level_str};
@@ -31,6 +32,8 @@ pub struct Report<'a> {
     pub coverage: Option<&'a Coverage>,
     /// Benchmark summaries, from `temper bench` (R29).
     pub benchmarks: Option<&'a [Benchmark]>,
+    /// Per-benchmark comparison verdicts, from `temper bench --base` (R27, R31).
+    pub comparison: Option<&'a [BenchVerdict]>,
 }
 
 impl Report<'_> {
@@ -106,6 +109,9 @@ impl Report<'_> {
         if let Some(benchmarks) = self.benchmarks {
             json["benchmarks"] = benchmarks.iter().map(Benchmark::json).collect();
         }
+        if let Some(comparison) = self.comparison {
+            json["comparison"] = comparison.iter().map(BenchVerdict::json).collect();
+        }
         json
     }
 
@@ -168,6 +174,23 @@ impl Report<'_> {
                 ]
             });
             let header = ["Benchmark", "Executable", "Median", "CV", "Repetitions"];
+            table(&mut md, &header, rows);
+        }
+        if let Some(comparison) = self.comparison {
+            md.push_str("\n## Benchmark comparison\n\n");
+            let fmt_ns = |v: Option<f64>| v.map_or_else(|| "-".into(), |x| format!("{x:.1} ns"));
+            let rows = comparison.iter().map(|v| {
+                vec![
+                    v.benchmark.clone(),
+                    fmt_ns(v.median_base),
+                    fmt_ns(v.median_head),
+                    v.delta_pct
+                        .map_or_else(|| "-".into(), |d| format!("{d:+.2}%")),
+                    v.p_value.map_or_else(|| "-".into(), |p| format!("{p:.4}")),
+                    v.class.as_str().to_owned(),
+                ]
+            });
+            let header = ["Benchmark", "Base", "Head", "Delta", "p-value", "Class"];
             table(&mut md, &header, rows);
         }
         if !self.findings.is_empty() {
@@ -354,6 +377,7 @@ mod tests {
             generated_at: "2026-12-02T13:05:06Z",
             coverage: None,
             benchmarks: None,
+            comparison: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();
