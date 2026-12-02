@@ -73,6 +73,15 @@ fn ac2_ac7_r2_r34_out_flag_overrides_output_dir() {
     );
 }
 
+// AC7 (R34): a relative `--out` resolves against `-C DIR`.
+#[test]
+fn ac7_r34_relative_out_resolves_against_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = temper(dir.path(), &["bench", "--out", "results"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(dir.path().join("results/.gitignore").is_file());
+}
+
 // AC3 (R3): a valid temper.toml with every documented key loads.
 #[test]
 fn ac3_r3_valid_config_with_every_key_loads() {

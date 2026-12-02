@@ -74,7 +74,10 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             cli.root.display()
         )));
     }
-    let _config = config::load(&cli.root, cli.config.as_deref())?;
-    output::prepare(&output::dir(&cli.root, cli.out.as_deref()))?;
+    // Relative --config and --out paths resolve against -C DIR, as with git -C and make -C.
+    let config_file = cli.config.as_ref().map(|p| cli.root.join(p));
+    let _config = config::load(&cli.root, config_file.as_deref())?;
+    let out = cli.out.as_ref().map(|p| cli.root.join(p));
+    output::prepare(&output::dir(&cli.root, out.as_deref()))?;
     Ok(Verdict::Pass)
 }

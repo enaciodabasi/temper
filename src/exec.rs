@@ -7,6 +7,7 @@ use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -136,8 +137,11 @@ impl Runner for ProcessRunner {
                 .map_or_else(|| "signal".to_owned(), |c| c.to_string()),
             Err(_) => "not-started".to_owned(),
         };
-        self.append_log(cmd, start.elapsed(), &status)?;
-        result
+        let logged = self.append_log(cmd, start.elapsed(), &status);
+        // A failed start is the more useful error; otherwise a lost log entry fails the run (R6).
+        let out = result?;
+        logged?;
+        Ok(out)
     }
 }
 
@@ -184,32 +188,60 @@ fn wait(child: &mut Child, timeout: Option<Duration>) -> std::io::Result<(ExitSt
     }
 }
 
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = pipe {
-            // A read error leaves what was read so far, which is all a log needs.
-            let _ = pipe.read_to_end(&mut buf);
+type Buffer = Arc<Mutex<Vec<u8>>>;
+
+/// Reads `pipe` in chunks into a shared buffer, so the output read so far survives a pipe that
+/// a grandchild keeps open.
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> (Buffer, JoinHandle<()>) {
+    let buf = Buffer::default();
+    let sink = Arc::clone(&buf);
+    let reader = thread::spawn(move || {
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => sink
+                    .lock()
+                    .expect("pipe buffer lock poisoned")
+                    .extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                // A read error keeps what was read so far, which is all a log needs.
+                Err(_) => break,
+            }
         }
-        buf
-    })
+    });
+    (buf, reader)
 }
 
-/// Joins a reader thread, or gives up with no output after `deadline`.
-fn collect(reader: JoinHandle<Vec<u8>>, deadline: Instant) -> Vec<u8> {
-    while !reader.is_finished() {
-        if Instant::now() >= deadline {
-            return Vec::new();
-        }
+/// Waits for a reader until `deadline`, then returns what it has read.
+fn collect((buf, reader): (Buffer, JoinHandle<()>), deadline: Instant) -> Vec<u8> {
+    while !reader.is_finished() && Instant::now() < deadline {
         thread::sleep(POLL);
     }
-    reader.join().unwrap_or_default()
+    std::mem::take(&mut *buf.lock().expect("pipe buffer lock poisoned"))
 }
 
 fn quote(s: &str) -> String {
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_./=:,+@%".contains(&b);
     if !s.is_empty() && s.bytes().all(safe) {
         s.to_owned()
+    } else if s.chars().any(char::is_control) {
+        // ANSI-C quoting keeps a log entry on one line whatever its arguments hold.
+        let mut q = String::from("$'");
+        for c in s.chars() {
+            match c {
+                '\\' => q.push_str(r"\\"),
+                '\'' => q.push_str(r"\'"),
+                '\n' => q.push_str(r"\n"),
+                '\r' => q.push_str(r"\r"),
+                '\t' => q.push_str(r"\t"),
+                c if c.is_control() => q.push_str(&format!("\\u{:04x}", u32::from(c))),
+                c => q.push(c),
+            }
+        }
+        q.push('\'');
+        q
     } else {
         format!("'{}'", s.replace('\'', r"'\''"))
     }
@@ -329,6 +361,31 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.exit_code(), 3);
         assert!(log_lines(dir.path())[0].contains("exit=not-started"));
+    }
+
+    // R6: output written before a background grandchild holds the pipe open is kept.
+    #[test]
+    fn r6_output_survives_a_grandchild_holding_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        // The test needs a shell only to leave a grandchild behind.
+        let cmd = Cmd::new("sh", dir.path()).args(["-c", "echo hi; sleep 3 &"]);
+        let out = ProcessRunner::new(dir.path()).run(&cmd).unwrap();
+        assert_eq!(out.status, Some(0));
+        assert_eq!(out.stdout, b"hi\n");
+    }
+
+    // R6: an argument with control characters cannot split or forge log entries.
+    #[test]
+    fn r6_log_entry_stays_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = Cmd::new("printf", dir.path()).arg("x\nexit=0 'forged'\u{1}");
+        ProcessRunner::new(dir.path()).run(&cmd).unwrap();
+        let lines = log_lines(dir.path());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].ends_with(r"cmd=printf $'x\nexit=0 \'forged\'\u0001'"),
+            "{lines:?}"
+        );
     }
 
     #[test]
