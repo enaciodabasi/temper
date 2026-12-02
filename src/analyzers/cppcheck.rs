@@ -94,7 +94,7 @@ pub fn parse(xml: &str) -> std::result::Result<Output, quick_xml::Error> {
                     "warning" | "portability" | "performance" => Level::Warning,
                     _ => Level::Note,
                 };
-                let finding = RawFinding {
+                current = Some(RawFinding {
                     tool: "cppcheck".into(),
                     rule_id: attr(&e, "id").unwrap_or_default(),
                     level,
@@ -102,13 +102,7 @@ pub fn parse(xml: &str) -> std::result::Result<Output, quick_xml::Error> {
                     path: attr(&e, "file0").unwrap_or_default().into(),
                     line: 0,
                     column: 0,
-                };
-                if matches!(
-                    severity.as_str(),
-                    "error" | "warning" | "portability" | "performance" | "style" | "information"
-                ) {
-                    current = Some(finding);
-                }
+                });
             }
             Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "location" => {
                 if let Some(f) = current.as_mut().filter(|f| f.line == 0) {

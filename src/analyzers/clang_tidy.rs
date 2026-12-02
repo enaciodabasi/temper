@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{Analyzer, Ctx, Output, failure, parallel, relative};
+use super::{Analyzer, Ctx, Output, failure, parallel};
 use crate::config::Level;
 use crate::error::Result;
 use crate::exec::Cmd;
@@ -67,7 +67,12 @@ impl Analyzer for ClangTidy {
                 let message = failure(&run);
                 output.errors.push(ToolError {
                     tool: self.name().into(),
-                    path: relative(&unit.file, ctx.source),
+                    path: unit
+                        .file
+                        .strip_prefix(ctx.source)
+                        .unwrap_or(&unit.file)
+                        .to_string_lossy()
+                        .into(),
                     message,
                 });
             }

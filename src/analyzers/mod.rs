@@ -96,14 +96,6 @@ pub(crate) fn failure(out: &exec::Output) -> String {
     }
 }
 
-/// `file` relative to `source`, for tool error entries.
-pub(crate) fn relative(file: &Path, source: &Path) -> String {
-    file.strip_prefix(source)
-        .unwrap_or(file)
-        .to_string_lossy()
-        .into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
