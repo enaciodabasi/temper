@@ -5,14 +5,19 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+pub mod cmd;
 pub mod config;
 pub mod error;
 pub mod exec;
 pub mod output;
+pub mod project;
+pub mod toolchain;
 
 pub use error::{Error, Result, Verdict};
 
 use config::{DynamicProfile, Level, StaticTool};
+use exec::ProcessRunner;
+use project::Project;
 
 #[derive(Debug, Parser)]
 #[command(name = "temper", version, about)]
@@ -65,8 +70,8 @@ pub enum Command {
     },
 }
 
-/// Runs one subcommand. The subcommands are stubs for now: they load the configuration,
-/// create the output directory and pass.
+/// Runs one subcommand. Every subcommand first checks for `CMakeLists.txt` (R8) and the tools it
+/// needs (R9); `static`, `dynamic` and `bench` are stubs that pass after that.
 pub fn run(cli: &Cli) -> Result<Verdict> {
     if !cli.root.is_dir() {
         return Err(Error::Usage(format!(
@@ -76,8 +81,32 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
     }
     // Relative --config and --out paths resolve against -C DIR, as with git -C and make -C.
     let config_file = cli.config.as_ref().map(|p| cli.root.join(p));
-    let _config = config::load(&cli.root, config_file.as_deref())?;
-    let out = cli.out.as_ref().map(|p| cli.root.join(p));
-    output::prepare(&output::dir(&cli.root, out.as_deref()))?;
+    let config = config::load(&cli.root, config_file.as_deref())?;
+    let project = Project::find(&cli.root, &config.project)?;
+    let out = output::dir(
+        &cli.root,
+        cli.out.as_ref().map(|p| cli.root.join(p)).as_deref(),
+    );
+    output::prepare(&out)?;
+    let runner = ProcessRunner::new(&out);
+
+    let (name, needs) = match &cli.command {
+        Command::Doctor => return cmd::doctor::run(&project, &config, &out, &runner),
+        Command::Static { tools, .. } => (
+            "static",
+            toolchain::static_needs(pick(tools, &config.static_.tools)),
+        ),
+        Command::Dynamic { profiles } => (
+            "dynamic",
+            toolchain::dynamic_needs(pick(profiles, &config.dynamic.profiles)),
+        ),
+        Command::Bench { .. } => ("bench", toolchain::bench_needs()),
+    };
+    toolchain::require(&runner, &project.root, name, &needs)?;
     Ok(Verdict::Pass)
+}
+
+/// The command-line selection when given, else the configured one.
+fn pick<'a, T>(cli: &'a [T], config: &'a [T]) -> &'a [T] {
+    if cli.is_empty() { config } else { cli }
 }
