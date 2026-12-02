@@ -11,6 +11,7 @@ pub mod build;
 pub mod cmd;
 pub mod compdb;
 pub mod config;
+pub mod dynamic;
 pub mod error;
 pub mod exec;
 pub mod findings;
@@ -96,6 +97,10 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
     );
     output::prepare(&out)?;
     let runner = ProcessRunner::new(&out);
+    let jobs = cli
+        .jobs
+        .or_else(|| std::thread::available_parallelism().ok())
+        .map_or(1, NonZeroUsize::get);
 
     let (name, needs) = match &cli.command {
         Command::Doctor => return cmd::doctor::run(&project, &config, &out, &runner),
@@ -111,21 +116,20 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 "static",
                 &toolchain::static_needs(tools),
             )?;
-            let jobs = cli
-                .jobs
-                .or_else(|| std::thread::available_parallelism().ok());
             let opts = cmd::r#static::Options {
                 tools,
                 update_baseline: *update_baseline,
                 fail_on: *fail_on,
-                jobs: jobs.map_or(1, NonZeroUsize::get),
+                jobs,
             };
             return cmd::r#static::run(&project, &config, &out, &runner, &opts);
         }
-        Command::Dynamic { profiles } => (
-            "dynamic",
-            toolchain::dynamic_needs(pick(profiles, &config.dynamic.profiles)),
-        ),
+        Command::Dynamic { profiles } => {
+            let profiles = pick(profiles, &config.dynamic.profiles);
+            let needs = toolchain::dynamic_needs(profiles);
+            toolchain::require(&runner, &project.root, "dynamic", &needs)?;
+            return cmd::dynamic::run(&project, &config, &out, &runner, profiles, jobs);
+        }
         Command::Bench { .. } => ("bench", toolchain::bench_needs()),
     };
     toolchain::require(&runner, &project.root, name, &needs)?;

@@ -176,7 +176,8 @@ fn ac3_ac5_tool_error_exits_3_without_baseline() {
     let project = copy_project("buggy");
     let root = project.path();
     // `-*` enables no checks, so clang-tidy fails on every unit it analyzes.
-    let config = "[static]\nclang_tidy_checks = \"-*\"\nexclude = [\"uninit.cpp\"]\n";
+    // Only null.cpp is left to analyze: the other units, including the sanitizer tests, are excluded.
+    let config = "[static]\nclang_tidy_checks = \"-*\"\nexclude = [\"uninit.cpp\", \"helpers.cpp\", \"*_test.cpp\"]\n";
     fs::write(root.join("temper.toml"), config).unwrap();
     let out = temper(
         root,
