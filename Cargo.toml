@@ -13,10 +13,14 @@ test-util = []
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+globset = "0.4"
 regex = "1"
 serde_json = "1"
+sha2 = "0.11"
 thiserror = "2"
 toml = "0.9"
 
 [dev-dependencies]
+insta = "1"
+jsonschema = { version = "0.64", default-features = false }
 tempfile = "3"

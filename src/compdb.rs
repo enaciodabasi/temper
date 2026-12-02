@@ -64,7 +64,7 @@ pub fn project_units(units: Vec<Unit>, source_root: &Path, exclude: &[&Path]) ->
 }
 
 /// Removes `.` and resolves `..` without touching the file system.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

@@ -1,0 +1,38 @@
+---
+source: src/report.rs
+expression: md
+---
+# temper static: error
+
+Exit code 3. Generated 2026-12-02T13:05:06Z.
+
+| findings | new | baselined | error | warning | note | tool_errors |
+|---|---|---|---|---|---|---|
+| 3 | 2 | 1 | 1 | 2 | 0 | 1 |
+
+## Tools
+
+| Tool | Version |
+|---|---|
+| clang-tidy | 23.1.6 |
+| cppcheck | 2.22.0 |
+
+## Environment
+
+| Key | Value |
+|---|---|
+| os | linux |
+
+## Findings
+
+| State | Level | Location | Rule | Message |
+|---|---|---|---|---|
+| new | error | `src/b.cpp:7:5` | clang-tidy: bugprone-use-after-move | 'v' used after it was moved |
+| new | warning | `src/a.cpp:3:5` | cppcheck: cert-err33-c | return value \| ignored |
+| baselined | warning | `src/a.cpp:1:5` | clang-tidy: style | baselined one |
+
+## Tool errors
+
+| Tool | Path | Message |
+|---|---|---|
+| clang-tidy | src/c.cpp | crashed (signal 11) |
