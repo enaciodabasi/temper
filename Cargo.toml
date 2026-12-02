@@ -14,6 +14,7 @@ test-util = []
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 globset = "0.4"
+quick-xml = "0.42"
 regex = "1"
 serde_json = "1"
 sha2 = "0.11"

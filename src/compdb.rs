@@ -23,9 +23,13 @@ pub struct Unit {
     pub args: Vec<String>,
 }
 
-/// Reads `compile_commands.json`, splitting `command` strings into arguments.
+/// Reads `compile_commands.json`, splitting `command` strings into arguments. CMake writes no
+/// file for a project without targets, so a missing file means no units.
 pub fn load(path: &Path) -> Result<Vec<Unit>> {
-    let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
+    let text = match fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r.map_err(|e| Error::io(path, e))?,
+    };
     let invalid = |why: String| {
         Error::Environment(format!(
             "{}: invalid compile database: {why}",
@@ -112,6 +116,46 @@ fn split(command: &str) -> Vec<String> {
     args
 }
 
+/// GCC-only flags that clang rejects. A trailing `*` matches any suffix.
+const CLANG_REJECTS: &[&str] = &[
+    "-fno-semantic-interposition",
+    "-fanalyzer",
+    "-fconcepts-diagnostics-depth=*",
+    "-fno-tree-*",
+];
+
+fn clang_rejects(arg: &str) -> bool {
+    CLANG_REJECTS.iter().any(|p| match p.strip_suffix('*') {
+        Some(prefix) => arg.starts_with(prefix),
+        None => arg == *p,
+    })
+}
+
+/// The units with the flags that clang-based tools reject removed (R13).
+pub fn for_clang(units: &[Unit]) -> Vec<Unit> {
+    let keep = |a: &&String| !clang_rejects(a);
+    units
+        .iter()
+        .map(|u| Unit {
+            args: u.args.iter().filter(keep).cloned().collect(),
+            ..u.clone()
+        })
+        .collect()
+}
+
+/// Writes `units` as `<dir>/compile_commands.json`, using argument vectors.
+pub fn write(units: &[Unit], dir: &Path) -> Result<PathBuf> {
+    let entries: Vec<_> = units
+        .iter()
+        .map(|u| serde_json::json!({"directory": u.directory, "file": u.file, "arguments": u.args}))
+        .collect();
+    fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+    let path = dir.join("compile_commands.json");
+    let text = serde_json::to_string_pretty(&entries).expect("compile database serializes");
+    fs::write(&path, text).map_err(|e| Error::io(&path, e))?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +199,39 @@ mod tests {
         );
         let files: Vec<_> = units.iter().map(|u| u.file.as_path()).collect();
         assert_eq!(files, [Path::new("/src/a.cpp")]);
+    }
+
+    // R13: every denylisted GCC-only flag is dropped for clang; other flags stay.
+    #[test]
+    fn r13_clang_rewrite_drops_each_denylisted_flag() {
+        let dropped = [
+            "-fno-semantic-interposition",
+            "-fanalyzer",
+            "-fconcepts-diagnostics-depth=2",
+            "-fno-tree-vectorize",
+        ];
+        let kept = [
+            "c++",
+            "-O2",
+            "-Wno-maybe-uninitialized",
+            "-fno-exceptions",
+            "-c",
+            "a.cpp",
+        ];
+        for flag in dropped {
+            let unit = Unit {
+                file: "/p/a.cpp".into(),
+                directory: "/p".into(),
+                args: kept.iter().chain([&flag]).map(|s| s.to_string()).collect(),
+            };
+            assert_eq!(for_clang(&[unit])[0].args, kept, "{flag}");
+        }
+    }
+
+    // A project without targets has no compile database: that is zero units, not an error.
+    #[test]
+    fn missing_database_is_no_units() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(&dir.path().join("compile_commands.json")).unwrap(), []);
     }
 }
