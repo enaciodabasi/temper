@@ -113,8 +113,7 @@ impl Need {
 
     /// The missing-tool message, naming the subcommands that need it and how to get it.
     pub fn message(&self, needed_by: &[&str]) -> String {
-        let mut packages: Vec<_> = self.tools().iter().map(|t| t.entry().1).collect();
-        packages.dedup();
+        let packages: Vec<_> = self.tools().iter().map(|t| t.entry().1).collect();
         let (needed_by, packages) = (needed_by.join(", "), packages.join(" or "));
         format!("{self} not found (needed by: {needed_by}). Install {packages} or {DOCKER_HINT}.")
     }
@@ -184,7 +183,7 @@ fn version_output(runner: &dyn Runner, cwd: &Path, program: &str) -> Result<Opti
 }
 
 /// The status of each probed tool.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Probes(BTreeMap<Tool, Status>);
 
 impl Probes {
@@ -284,9 +283,12 @@ impl Compiler {
         }))
     }
 
-    /// True for GCC before 13 and Clang before 17, which lack C++23 support (R7).
+    /// True for GCC before 13 and Clang before 17, which lack C++23 support (R7). False when the
+    /// version is unknown.
     pub fn lacks_cxx23(&self) -> bool {
-        let major = self.version.as_ref().map_or(0, Version::major);
+        let Some(major) = self.version.as_ref().map(Version::major) else {
+            return false;
+        };
         match self.family {
             Family::Gcc => major < 13,
             Family::Clang => major < 17,
@@ -323,21 +325,31 @@ mod tests {
     #[test]
     fn r7_compiler_family_and_cxx23_support() {
         let cases = [
-            ("clang.txt", Family::Clang, false),
-            ("gxx.txt", Family::Gcc, false),
-            ("gxx-12.txt", Family::Gcc, true),
+            (fixture("clang.txt"), Family::Clang, false),
+            (fixture("gxx.txt"), Family::Gcc, false),
+            (fixture("gxx-12.txt"), Family::Gcc, true),
+            (
+                "Ubuntu clang version 16.0.6 (15)\n".to_owned(),
+                Family::Clang,
+                true,
+            ),
+            (
+                "gcc (GCC)\nFree Software Foundation\n".to_owned(),
+                Family::Gcc,
+                false,
+            ),
         ];
-        for (file, family, old) in cases {
+        for (text, family, old) in cases {
             let out = Output {
                 status: Some(0),
-                stdout: fixture(file).into_bytes(),
+                stdout: text.clone().into_bytes(),
                 ..Output::default()
             };
             let fake = FakeRunner::new([Ok(out)]);
             let cc = Compiler::probe(&fake, Path::new("/"), "c++")
                 .unwrap()
                 .unwrap();
-            assert_eq!((cc.family, cc.lacks_cxx23()), (family, old), "{file}");
+            assert_eq!((cc.family, cc.lacks_cxx23()), (family, old), "{text}");
         }
     }
 }
