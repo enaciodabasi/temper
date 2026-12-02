@@ -161,6 +161,10 @@ fn ac3_r3_config_flag_selects_file() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("other.toml:2:"), "{}", stderr(&out));
 
+    // A relative path resolves against -C DIR, not the current directory.
+    let out = temper(dir.path(), &["--config", "other.toml", "dynamic"]);
+    assert!(stderr(&out).contains("other.toml:2:"), "{}", stderr(&out));
+
     let missing = dir.path().join("missing.toml");
     let out = temper(
         dir.path(),
