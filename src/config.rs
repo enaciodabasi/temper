@@ -56,19 +56,27 @@ impl Default for StaticConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct DynamicConfig {
     pub profiles: Vec<DynamicProfile>,
+    pub exclude: Vec<String>,
     pub ctest_args: Vec<String>,
     pub test_timeout_s: NonZeroU32,
     #[serde(deserialize_with = "percentage")]
     pub min_line_coverage: Option<f64>,
+    pub lsan_suppressions: Option<PathBuf>,
+    pub tsan_suppressions: Option<PathBuf>,
+    pub ubsan_suppressions: Option<PathBuf>,
 }
 
 impl Default for DynamicConfig {
     fn default() -> Self {
         Self {
             profiles: vec![DynamicProfile::AsanUbsan, DynamicProfile::Tsan],
+            exclude: Vec::new(),
             ctest_args: Vec::new(),
             test_timeout_s: NonZeroU32::new(300).expect("nonzero"),
             min_line_coverage: None,
+            lsan_suppressions: None,
+            tsan_suppressions: None,
+            ubsan_suppressions: None,
         }
     }
 }

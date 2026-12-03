@@ -327,3 +327,74 @@ fn t13_ac3_clang_configured_via_cmake_args() {
     let ver = buggy_report["tools"][0]["version"].as_str().unwrap();
     assert!(ver.starts_with("clang "), "expected clang version: {ver}");
 }
+
+// T15 AC1 (R3, R24): dynamic.exclude omits matching files from coverage files and totals.
+#[test]
+fn t15_ac1_dynamic_exclude_omits_files_from_coverage() {
+    if !have_tools() {
+        return;
+    }
+    let project = partly_covered();
+    let root = project.path();
+    fs::write(
+        root.join("temper.toml"),
+        "[dynamic]\nexclude = [\"extra.cpp\"]\nmin_line_coverage = 95\n",
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "coverage"]);
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(0), "{report:#}");
+    let files = report["coverage"]["files"].as_array().unwrap();
+    assert!(
+        !files.iter().any(|f| f["path"] == "extra.cpp"),
+        "{files:#?}"
+    );
+    assert_eq!(
+        report["coverage"]["lines"]["percent"].as_f64(),
+        Some(100.0),
+        "{report:#}"
+    );
+}
+
+// T15 AC2 (R3, R21): configured sanitizer suppression files suppress matching reports.
+#[test]
+fn t15_ac2_tsan_suppression_file_suppresses_race() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    fs::write(root.join("tsan.supp"), "race:bump\n").unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        "[dynamic]\nctest_args = [\"-R\", \"race\"]\ntsan_suppressions = \"tsan.supp\"\n",
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "tsan"]);
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(0), "{report:#}");
+    assert_eq!(
+        report["findings"].as_array().unwrap().len(),
+        0,
+        "{report:#}"
+    );
+}
+
+// T15 AC3 (R3): a missing suppression file fails with exit 2 naming the file before CTest runs.
+#[test]
+fn t15_ac3_missing_suppression_file_exits_2() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("clean");
+    let root = project.path();
+    fs::write(
+        root.join("temper.toml"),
+        "[dynamic]\nlsan_suppressions = \"missing.supp\"\n",
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "asan-ubsan"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("missing.supp"), "{stderr}");
+}

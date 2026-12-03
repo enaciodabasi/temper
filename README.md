@@ -139,9 +139,13 @@ fail_on = "warning"                  # "note" | "warning" | "error"
 
 [dynamic]
 profiles = ["asan-ubsan", "tsan"]    # also supports "coverage"
+exclude = []                         # glob patterns excluded from coverage
 ctest_args = []                      # extra arguments passed to ctest
 test_timeout_s = 300                 # per-test timeout in seconds
 # min_line_coverage = 80.0           # optional percentage gate (0..=100)
+# lsan_suppressions = "lsan.supp"    # optional LSan suppression file
+# tsan_suppressions = "tsan.supp"    # optional TSan suppression file
+# ubsan_suppressions = "ubsan.supp"  # optional UBSan suppression file
 
 [bench]
 targets = []                # empty = auto-discover executables linking benchmark

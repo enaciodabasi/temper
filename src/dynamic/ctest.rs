@@ -1,6 +1,7 @@
 //! Runs CTest with sanitizer options and reads which tests failed (R20, R21, R22, R23).
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use quick_xml::events::Event;
@@ -8,6 +9,7 @@ use quick_xml::{Reader, XmlVersion};
 use serde_json::Value;
 
 use crate::config::DynamicConfig;
+use crate::error::{Error, Result};
 use crate::exec::Cmd;
 
 /// The JUnit file CTest writes into the profile's log directory.
@@ -48,11 +50,44 @@ pub fn merge_options(user: Option<&str>, ours: &str) -> String {
         .join(":")
 }
 
+/// Resolved absolute suppression file paths keyed by sanitizer env var (`LSAN_OPTIONS`,
+/// `TSAN_OPTIONS`, `UBSAN_OPTIONS`). Fails with exit 2 if a configured file does not exist.
+pub fn resolve_suppressions(
+    project_root: &Path,
+    cfg: &DynamicConfig,
+) -> Result<BTreeMap<&'static str, PathBuf>> {
+    let mut resolved = BTreeMap::new();
+    for (var, opt) in [
+        ("LSAN_OPTIONS", &cfg.lsan_suppressions),
+        ("TSAN_OPTIONS", &cfg.tsan_suppressions),
+        ("UBSAN_OPTIONS", &cfg.ubsan_suppressions),
+    ] {
+        let Some(rel) = opt else {
+            continue;
+        };
+        let path = if rel.is_absolute() {
+            rel.clone()
+        } else {
+            project_root.join(rel)
+        };
+        if !path.is_file() {
+            return Err(Error::Config(format!(
+                "suppression file not found: {}",
+                rel.display()
+            )));
+        }
+        let abs = fs::canonicalize(&path).map_err(|e| Error::io(&path, e))?;
+        resolved.insert(var, abs);
+    }
+    Ok(resolved)
+}
+
 /// The CTest run of one profile's build, with sanitizer options when `sanitize` is set.
 pub fn command(
     build: &Path,
     log_dir: &Path,
     cfg: &DynamicConfig,
+    suppressions: &BTreeMap<&'static str, PathBuf>,
     jobs: usize,
     sanitize: bool,
 ) -> Cmd {
@@ -73,10 +108,20 @@ pub fn command(
     if sanitize {
         for (var, options) in OPTIONS {
             let name = var.split('_').next().unwrap_or_default().to_lowercase();
-            let ours = format!("{options}:log_path={}", log_dir.join(name).display());
+            let mut ours = format!("{options}:log_path={}", log_dir.join(name).display());
+            if let Some(supp) = suppressions.get(var) {
+                ours.push_str(&format!(":suppressions={}", supp.display()));
+            }
             cmd = cmd.env(
                 var,
                 merge_options(std::env::var(var).ok().as_deref(), &ours),
+            );
+        }
+        if let Some(supp) = suppressions.get("LSAN_OPTIONS") {
+            let ours = format!("suppressions={}", supp.display());
+            cmd = cmd.env(
+                "LSAN_OPTIONS",
+                merge_options(std::env::var("LSAN_OPTIONS").ok().as_deref(), &ours),
             );
         }
     }
@@ -89,7 +134,7 @@ pub fn no_tests(output: &str) -> bool {
 }
 
 /// The failed tests in CTest's JUnit output, with CTest's failure message.
-pub fn failed_tests(junit: &str) -> Result<Vec<(String, String)>, quick_xml::Error> {
+pub fn failed_tests(junit: &str) -> std::result::Result<Vec<(String, String)>, quick_xml::Error> {
     let mut reader = Reader::from_str(junit);
     let mut failed = Vec::new();
     let mut current: Option<String> = None;
@@ -165,6 +210,7 @@ mod tests {
             Path::new("/o/build/tsan"),
             Path::new("/o/logs/tsan"),
             &cfg,
+            &BTreeMap::new(),
             4,
             true,
         );
@@ -183,9 +229,16 @@ mod tests {
             tsan.1
         );
         assert!(
-            command(Path::new("/b"), Path::new("/l"), &cfg, 1, false)
-                .env
-                .is_empty()
+            command(
+                Path::new("/b"),
+                Path::new("/l"),
+                &cfg,
+                &BTreeMap::new(),
+                1,
+                false,
+            )
+            .env
+            .is_empty()
         );
     }
 
@@ -217,5 +270,47 @@ mod tests {
             BTreeMap::from([("race".into(), "/b/race_test".into())])
         );
         assert!(no_tests("Test project /b\nNo tests were found!!!\n"));
+    }
+
+    // T15 AC2, AC3: suppression files resolve to absolute paths, inject into *_OPTIONS, and
+    // fail with exit 2 when missing.
+    #[test]
+    fn t15_ac2_ac3_resolves_and_injects_suppressions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for f in ["lsan.supp", "tsan.supp", "ubsan.supp"] {
+            fs::write(root.join(f), "").unwrap();
+        }
+        let cfg = DynamicConfig {
+            lsan_suppressions: Some("lsan.supp".into()),
+            tsan_suppressions: Some("tsan.supp".into()),
+            ubsan_suppressions: Some("ubsan.supp".into()),
+            ..DynamicConfig::default()
+        };
+        let supps = resolve_suppressions(root, &cfg).unwrap();
+        let cmd = command(Path::new("/b"), Path::new("/l"), &cfg, &supps, 2, true);
+        for (var, file) in [
+            ("LSAN_OPTIONS", "lsan.supp"),
+            ("TSAN_OPTIONS", "tsan.supp"),
+            ("UBSAN_OPTIONS", "ubsan.supp"),
+        ] {
+            let val = cmd.env.iter().find(|(k, _)| k == var).unwrap();
+            assert!(
+                val.1.contains(&format!(
+                    "suppressions={}",
+                    fs::canonicalize(root.join(file)).unwrap().display()
+                )),
+                "{var}={}",
+                val.1
+            );
+        }
+
+        let bad = DynamicConfig {
+            tsan_suppressions: Some("no_such.supp".into()),
+            ..DynamicConfig::default()
+        };
+        let err = resolve_suppressions(root, &bad).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("no_such.supp"), "{err}");
     }
 }
