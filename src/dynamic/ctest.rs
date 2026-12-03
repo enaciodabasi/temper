@@ -18,7 +18,7 @@ pub const JUNIT: &str = "junit.xml";
 /// Sanitizer option variables and the options temper sets in each. Every test halts on its
 /// first error and logs to `<log_dir>/<name>.<executable>.<pid>`; UBSan's summary names the
 /// check, which gives the rule id.
-const OPTIONS: [(&str, &str); 3] = [
+const OPTIONS: [(&str, &str); 4] = [
     (
         "ASAN_OPTIONS",
         "halt_on_error=1:abort_on_error=1:detect_leaks=1:log_exe_name=1",
@@ -31,10 +31,11 @@ const OPTIONS: [(&str, &str); 3] = [
         "TSAN_OPTIONS",
         "halt_on_error=1:second_deadlock_stack=1:log_exe_name=1",
     ),
+    ("MSAN_OPTIONS", "halt_on_error=1:exit_code=1:log_exe_name=1"),
 ];
 
 /// The prefixes of the report files the sanitizers write.
-pub const LOG_PREFIXES: [&str; 3] = ["asan.", "ubsan.", "tsan."];
+pub const LOG_PREFIXES: [&str; 4] = ["asan.", "ubsan.", "tsan.", "msan."];
 
 /// `user` options with temper's appended; a user value for a key temper sets is dropped.
 pub fn merge_options(user: Option<&str>, ours: &str) -> String {

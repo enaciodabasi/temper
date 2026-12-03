@@ -15,7 +15,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 RUN : "${LLVM_VERSION:?}" "${GCC_VERSION:?}"; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl git gnupg make python3 unzip util-linux; \
+    apt-get install -y --no-install-recommends ca-certificates curl git gnupg make python3 unzip util-linux valgrind; \
     # Trust only the pinned key, even if the download holds others.
     key() { curl -fsSL "$1" | gpg -q --no-default-keyring --keyring /tmp/keys.gpg --import; \
         gpg -q --no-default-keyring --keyring /tmp/keys.gpg --export "$3" >"$2"; \

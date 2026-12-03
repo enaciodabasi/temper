@@ -319,3 +319,32 @@ fn iwyu_preflight_requires_tool_when_enabled() {
         Some(0)
     );
 }
+
+#[test]
+fn msan_and_valgrind_preflight_checks_tools() {
+    let no_clang = Env::new(&["clang++"], &[]);
+    let out = no_clang.temper(&["dynamic", "--profiles", "msan"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        text(&out.stderr).contains("clang++ not found (needed by: dynamic)"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let no_valgrind = Env::new(&[], &[]);
+    let out = no_valgrind.temper(&["dynamic", "--profiles", "valgrind"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        text(&out.stderr).contains("valgrind not found (needed by: dynamic)"),
+        "{}",
+        text(&out.stderr)
+    );
+    fake(no_valgrind.bin.path(), "valgrind", "valgrind-3.22.0\n");
+    assert_eq!(
+        no_valgrind
+            .temper(&["dynamic", "--profiles", "valgrind"])
+            .status
+            .code(),
+        Some(0)
+    );
+}

@@ -81,6 +81,8 @@ pub struct DynamicConfig {
     pub lsan_suppressions: Option<PathBuf>,
     pub tsan_suppressions: Option<PathBuf>,
     pub ubsan_suppressions: Option<PathBuf>,
+    pub valgrind_suppressions: Option<PathBuf>,
+    pub valgrind_args: Vec<String>,
 }
 
 impl Default for DynamicConfig {
@@ -94,6 +96,8 @@ impl Default for DynamicConfig {
             lsan_suppressions: None,
             tsan_suppressions: None,
             ubsan_suppressions: None,
+            valgrind_suppressions: None,
+            valgrind_args: Vec::new(),
         }
     }
 }
@@ -147,6 +151,8 @@ pub enum Level {
 pub enum DynamicProfile {
     AsanUbsan,
     Tsan,
+    Msan,
+    Valgrind,
     Coverage,
 }
 

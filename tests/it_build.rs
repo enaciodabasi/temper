@@ -79,6 +79,8 @@ fn ac1_r10_each_profile_builds_in_its_own_dir() {
             Profile::Static => true,
             Profile::AsanUbsan => cache.contains("-fsanitize=address,undefined"),
             Profile::Tsan => cache.contains("-fsanitize=thread"),
+            Profile::Msan => cache.contains("-fsanitize=memory"),
+            Profile::Valgrind => cache.contains("-fno-omit-frame-pointer"),
             Profile::Coverage => {
                 cache.contains("--coverage") || cache.contains("-fcoverage-mapping")
             }
