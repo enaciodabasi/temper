@@ -49,7 +49,9 @@ pub enum Tool {
     Ctest,
     Ninja,
     ClangTidy,
+    ClangFormat,
     Cppcheck,
+    Iwyu,
     Clang,
     ClangXx,
     Gcc,
@@ -65,12 +67,14 @@ pub enum Tool {
 
 /// Each tool with its program name and what to install to get it, in report order.
 #[rustfmt::skip]
-const TOOLS: [(Tool, &str, &str); 16] = [
+const TOOLS: [(Tool, &str, &str); 18] = [
     (Tool::Cmake, "cmake", "CMake >= 3.20"),
     (Tool::Ctest, "ctest", "CMake >= 3.20"),
     (Tool::Ninja, "ninja", "Ninja"),
     (Tool::ClangTidy, "clang-tidy", "LLVM >= 17"),
+    (Tool::ClangFormat, "clang-format", "LLVM >= 17"),
     (Tool::Cppcheck, "cppcheck", "cppcheck"),
+    (Tool::Iwyu, "include-what-you-use", "include-what-you-use"),
     (Tool::Clang, "clang", "LLVM >= 17"),
     (Tool::ClangXx, "clang++", "LLVM >= 17"),
     (Tool::Gcc, "gcc", "GCC >= 13"),
@@ -160,6 +164,8 @@ pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
         StaticTool::ClangTidy => Need::One(Tool::ClangTidy),
         StaticTool::Cppcheck => Need::One(Tool::Cppcheck),
         StaticTool::GccAnalyzer => Need::One(Tool::Gxx),
+        StaticTool::ClangFormat => Need::One(Tool::ClangFormat),
+        StaticTool::Iwyu => Need::One(Tool::Iwyu),
     });
     std::iter::once(Need::One(Tool::Cmake))
         .chain(analyzers)

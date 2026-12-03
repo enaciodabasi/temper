@@ -472,3 +472,89 @@ fn changed_since_invalid_ref_exits_3() {
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("cannot resolve git ref"), "{stderr}");
 }
+
+#[test]
+fn clang_format_checks_and_fixes_in_place() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("clean");
+    let root = project.path();
+    let clean_path = root.join("clean.cpp");
+    let orig = fs::read_to_string(&clean_path).unwrap();
+    fs::write(
+        &clean_path,
+        format!("{orig}\nint   add(int a,int b){{return a+b;}}\n"),
+    )
+    .unwrap();
+
+    // Dry-run fails the gate with a clang-format finding.
+    let out = temper(
+        root,
+        &["static", "--tools", "clang-format"],
+        &root.join("s1.md"),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let rep = report(root);
+    let findings = rep["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["tool"] == "clang-format" && f["path"] == "clean.cpp"),
+        "{findings:#?}"
+    );
+
+    // --fix formats in place and passes.
+    let out = temper(
+        root,
+        &["static", "--tools", "clang-format", "--fix"],
+        &root.join("s2.md"),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Subsequent dry-run passes with 0 findings.
+    let out = temper(
+        root,
+        &["static", "--tools", "clang-format"],
+        &root.join("s3.md"),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(report(root)["findings"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn clang_tidy_fix_passes_fix_flag() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("clean");
+    let root = project.path();
+    let out = temper(
+        root,
+        &["static", "--tools", "clang-tidy", "--fix"],
+        &root.join("summary.md"),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l.contains("cmd=clang-tidy") && l.contains("--fix")),
+        "{log}"
+    );
+}

@@ -41,12 +41,15 @@ pub fn run(
             Status::Found(None) => "found, version unknown".to_owned(),
             Status::Missing => "missing".to_owned(),
         };
-        let optional = if matches!(tool, Tool::Taskset | Tool::Ccache | Tool::Sccache) {
+        let optional = if matches!(
+            tool,
+            Tool::Taskset | Tool::Ccache | Tool::Sccache | Tool::ClangFormat | Tool::Iwyu
+        ) {
             " (optional)"
         } else {
             ""
         };
-        println!("  {:<14} {state}{optional}", tool.program());
+        println!("  {:<20} {state}{optional}", tool.program());
     }
 
     let launcher = toolchain::launcher_need(&config.project);

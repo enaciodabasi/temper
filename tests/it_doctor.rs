@@ -14,6 +14,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("ctest", "ctest version 4.5.1\n"),
     ("ninja", "@ninja.txt"),
     ("clang-tidy", "@clang-tidy.txt"),
+    ("clang-format", "@clang-tidy.txt"),
     ("cppcheck", "@cppcheck.txt"),
     ("clang", "@clang.txt"),
     ("clang++", "@clang.txt"),
@@ -295,5 +296,26 @@ fn compiler_launcher_preflight_checks_explicit_tool() {
         log.contains("-DCMAKE_C_COMPILER_LAUNCHER=ccache")
             && log.contains("-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"),
         "{log}"
+    );
+}
+
+#[test]
+fn iwyu_preflight_requires_tool_when_enabled() {
+    let env = Env::new(&[], &[]);
+    let out = env.temper(&["static", "--tools", "iwyu"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        text(&out.stderr).contains("include-what-you-use not found (needed by: static)"),
+        "{}",
+        text(&out.stderr)
+    );
+    fake(
+        env.bin.path(),
+        "include-what-you-use",
+        "include-what-you-use 0.22\n",
+    );
+    assert_eq!(
+        env.temper(&["static", "--tools", "iwyu"]).status.code(),
+        Some(0)
     );
 }

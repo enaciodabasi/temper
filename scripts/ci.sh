@@ -34,6 +34,7 @@ versions_check() {
     fail=0
     check clang "$LLVM_VERSION" "$(tool clang)"
     check clang-tidy "$LLVM_VERSION" "$(tool clang-tidy)"
+    check clang-format "$LLVM_VERSION" "$(tool clang-format)"
     check llvm-profdata "$LLVM_VERSION" "$(tool llvm-profdata)"
     check llvm-cov "$LLVM_VERSION" "$(tool llvm-cov)"
     check gcc "$GCC_VERSION" "$(tool gcc)"

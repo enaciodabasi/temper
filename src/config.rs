@@ -52,6 +52,7 @@ pub struct StaticConfig {
     pub clang_tidy_checks: Option<String>,
     pub cppcheck_args: Vec<String>,
     pub cppcheck_exclude: Vec<String>,
+    pub iwyu_args: Vec<String>,
 }
 
 impl Default for StaticConfig {
@@ -63,6 +64,7 @@ impl Default for StaticConfig {
             clang_tidy_checks: None,
             cppcheck_args: Vec::new(),
             cppcheck_exclude: Vec::new(),
+            iwyu_args: Vec::new(),
         }
     }
 }
@@ -128,6 +130,8 @@ pub enum StaticTool {
     ClangTidy,
     Cppcheck,
     GccAnalyzer,
+    ClangFormat,
+    Iwyu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, ValueEnum)]
