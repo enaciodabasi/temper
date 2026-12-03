@@ -11,7 +11,7 @@ use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
 use crate::exec::{Cmd, Runner};
 use crate::project::Project;
-use crate::toolchain::{self, Probes, Status, Tool};
+use crate::toolchain::{self, Compiler, Family, Probes};
 
 /// Lines of CMake output shown when configure or build fails.
 const TAIL_LINES: usize = 40;
@@ -83,21 +83,19 @@ impl Profile {
         }
     }
 
-    /// The C and C++ compilers to force: clang for coverage, and the project's own choice for
-    /// every other profile.
-    fn compilers(self, probes: &Probes) -> Result<Option<[&'static str; 2]>> {
-        if self != Profile::Coverage {
-            return Ok(None);
-        }
-        let clang = [Tool::Clang, Tool::ClangXx]
-            .iter()
-            .all(|&t| matches!(probes.status(t), Status::Found(_)));
-        if clang {
-            Ok(Some(["clang", "clang++"]))
-        } else {
-            Err(Error::Environment(
-                "the coverage profile needs clang and clang++. Install LLVM >= 17 or use the temper Docker image (docker/Dockerfile).".into(),
-            ))
+    fn coverage_flags(family: Family) -> (&'static [&'static str], &'static [&'static str]) {
+        match family {
+            Family::Gcc => (&["--coverage", "-O0", "-g"], &["--coverage"]),
+            Family::Clang => (
+                &[
+                    "-fprofile-instr-generate",
+                    "-fcoverage-mapping",
+                    "-O0",
+                    "-g",
+                ],
+                &["-fprofile-instr-generate"],
+            ),
+            Family::Unknown => (&[], &[]),
         }
     }
 }
@@ -132,45 +130,78 @@ pub fn prepare(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
     fs::create_dir_all(log.parent().expect("log has a parent")).map_err(|e| Error::io(&log, e))?;
     fs::write(&log, "").map_err(|e| Error::io(&log, e))?;
 
-    let cfg = ctx.config;
-    let mut configure =
-        Cmd::new("cmake", &root).args(["-S".into(), path(&source), "-B".into(), path(&dir)]);
-    if let Some(generator) = toolchain::generator(cfg, ctx.probes) {
-        configure = configure.args(["-G", &generator]);
-    }
-    if let Some(preset) = &cfg.preset {
-        configure = configure.arg(format!("--preset={preset}"));
-    }
-    if let Some(file) = &cfg.toolchain_file {
-        configure = configure.arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", path(&root.join(file))));
-    }
-    configure = configure.args(cfg.cmake_args.iter().cloned());
-    if let Some([cc, cxx]) = profile.compilers(ctx.probes)? {
-        configure = configure.args([
-            format!("-DCMAKE_C_COMPILER={cc}"),
-            format!("-DCMAKE_CXX_COMPILER={cxx}"),
+    let configure_cmd = |flags: &[&str], link: &[&str]| {
+        let mut cmd =
+            Cmd::new("cmake", &root).args(["-S".into(), path(&source), "-B".into(), path(&dir)]);
+        if let Some(generator) = toolchain::generator(ctx.config, ctx.probes) {
+            cmd = cmd.args(["-G", &generator]);
+        }
+        if let Some(preset) = &ctx.config.preset {
+            cmd = cmd.arg(format!("--preset={preset}"));
+        }
+        if let Some(file) = &ctx.config.toolchain_file {
+            cmd = cmd.arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", path(&root.join(file))));
+        }
+        cmd = cmd.args(ctx.config.cmake_args.iter().cloned());
+        cmd = cmd.args([
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned(),
+            format!("-DCMAKE_BUILD_TYPE={}", profile.build_type()),
         ]);
-    }
-    configure = configure.args([
-        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned(),
-        format!("-DCMAKE_BUILD_TYPE={}", profile.build_type()),
-    ]);
-    if !profile.flags().is_empty() {
-        let (flags, link) = (profile.flags().join(" "), profile.link_flags().join(" "));
-        configure = configure.args([
-            format!("-DCMAKE_C_FLAGS={flags}"),
-            format!("-DCMAKE_CXX_FLAGS={flags}"),
-            format!("-DCMAKE_EXE_LINKER_FLAGS={link}"),
-            format!("-DCMAKE_SHARED_LINKER_FLAGS={link}"),
-        ]);
-    }
-    step(ctx.runner, &configure, &log, "configure", profile)?;
+        if !flags.is_empty() {
+            let (flags, link) = (flags.join(" "), link.join(" "));
+            cmd = cmd.args([
+                format!("-DCMAKE_C_FLAGS={flags}"),
+                format!("-DCMAKE_CXX_FLAGS={flags}"),
+                format!("-DCMAKE_EXE_LINKER_FLAGS={link}"),
+                format!("-DCMAKE_SHARED_LINKER_FLAGS={link}"),
+            ]);
+        }
+        cmd
+    };
+
+    let (flags, link) = if profile == Profile::Coverage {
+        // Probe configure first so coverage flags match the project's actual compiler (GCC vs Clang).
+        step(
+            ctx.runner,
+            &configure_cmd(&[], &[]),
+            &log,
+            "configure",
+            profile,
+        )?;
+        match detect_family(ctx.runner, &root, &dir)? {
+            Some(family @ (Family::Gcc | Family::Clang)) => {
+                let (flags, link) = Profile::coverage_flags(family);
+                step(
+                    ctx.runner,
+                    &configure_cmd(flags, link),
+                    &log,
+                    "configure",
+                    profile,
+                )?;
+                (flags, link)
+            }
+            // Unknown compiler (skipped by dynamic::run) or fake cmake in it_doctor.
+            Some(Family::Unknown) | None => return Ok(dir),
+        }
+    } else {
+        let (flags, link) = (profile.flags(), profile.link_flags());
+        step(
+            ctx.runner,
+            &configure_cmd(flags, link),
+            &log,
+            "configure",
+            profile,
+        )?;
+        (flags, link)
+    };
+    let _ = link;
 
     let units = compdb::load(&dir.join("compile_commands.json"))?;
     check_flags(
         &compdb::project_units(units, &source, &[&out]),
         &source,
         profile,
+        flags,
     )?;
 
     let build = Cmd::new("cmake", &root).args([
@@ -210,9 +241,42 @@ fn step(runner: &dyn Runner, cmd: &Cmd, log: &Path, what: &str, profile: Profile
     )))
 }
 
+/// Detects the compiler family from a configured build directory (`compile_commands.json` or
+/// `CMakeCache.txt`). Returns `None` when neither names a compiler (e.g. fake cmake in tests).
+fn detect_family(runner: &dyn Runner, cwd: &Path, build_dir: &Path) -> Result<Option<Family>> {
+    let units = compdb::load(&build_dir.join("compile_commands.json"))?;
+    let program = units
+        .iter()
+        .find_map(|u| u.args.first().cloned())
+        .or_else(|| cache_compiler(build_dir));
+    let Some(program) = program else {
+        return Ok(None);
+    };
+    Ok(Some(
+        Compiler::probe(runner, cwd, &program)?.map_or(Family::Unknown, |c| c.family),
+    ))
+}
+
+fn cache_compiler(build_dir: &Path) -> Option<String> {
+    let cache = fs::read_to_string(build_dir.join("CMakeCache.txt")).ok()?;
+    for key in ["CMAKE_CXX_COMPILER:FILEPATH=", "CMAKE_C_COMPILER:FILEPATH="] {
+        if let Some(val) = cache.lines().find_map(|l| l.strip_prefix(key)) {
+            let val = val.trim();
+            if !val.is_empty() && !val.ends_with("-NOTFOUND") {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Fails when a project unit lacks any of the profile's flags (R11).
-fn check_flags(units: &[compdb::Unit], source: &Path, profile: Profile) -> Result<()> {
-    let flags = profile.flags();
+fn check_flags(
+    units: &[compdb::Unit],
+    source: &Path,
+    profile: Profile,
+    flags: &[&str],
+) -> Result<()> {
     let lacking: Vec<_> = units
         .iter()
         .filter(|u| !flags.iter().all(|f| u.args.iter().any(|a| a == f)))

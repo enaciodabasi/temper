@@ -54,6 +54,7 @@ pub enum Tool {
     ClangXx,
     Gcc,
     Gxx,
+    Gcov,
     LlvmProfdata,
     LlvmCov,
     Git,
@@ -62,7 +63,7 @@ pub enum Tool {
 
 /// Each tool with its program name and what to install to get it, in report order.
 #[rustfmt::skip]
-const TOOLS: [(Tool, &str, &str); 13] = [
+const TOOLS: [(Tool, &str, &str); 14] = [
     (Tool::Cmake, "cmake", "CMake >= 3.20"),
     (Tool::Ctest, "ctest", "CMake >= 3.20"),
     (Tool::Ninja, "ninja", "Ninja"),
@@ -72,6 +73,7 @@ const TOOLS: [(Tool, &str, &str); 13] = [
     (Tool::ClangXx, "clang++", "LLVM >= 17"),
     (Tool::Gcc, "gcc", "GCC >= 13"),
     (Tool::Gxx, "g++", "GCC >= 13"),
+    (Tool::Gcov, "gcov", "GCC >= 13"),
     (Tool::LlvmProfdata, "llvm-profdata", "LLVM >= 17"),
     (Tool::LlvmCov, "llvm-cov", "LLVM >= 17"),
     (Tool::Git, "git", "git"),
@@ -127,6 +129,7 @@ impl fmt::Display for Need {
 }
 
 const SANITIZER_COMPILERS: &[Tool] = &[Tool::ClangXx, Tool::Gxx];
+const COVERAGE_TOOLS: &[Tool] = &[Tool::LlvmCov, Tool::Gcov];
 
 pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
     let analyzers = tools.iter().map(|t| match t {
@@ -141,17 +144,11 @@ pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
 
 pub fn dynamic_needs(profiles: &[DynamicProfile]) -> Vec<Need> {
     let mut needs = vec![Need::One(Tool::Cmake), Need::One(Tool::Ctest)];
-    if profiles.iter().any(|p| *p != DynamicProfile::Coverage) {
+    if !profiles.is_empty() {
         needs.push(Need::AnyOf(SANITIZER_COMPILERS));
     }
     if profiles.contains(&DynamicProfile::Coverage) {
-        let coverage = [
-            Tool::Clang,
-            Tool::ClangXx,
-            Tool::LlvmProfdata,
-            Tool::LlvmCov,
-        ];
-        needs.extend(coverage.map(Need::One));
+        needs.push(Need::AnyOf(COVERAGE_TOOLS));
     }
     needs
 }

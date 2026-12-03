@@ -1,13 +1,14 @@
 //! Clang source-based coverage: merges the profiles the tests wrote and summarizes them per
 //! project file with `llvm-cov export -summary-only` (R24, R32).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::analyzers::failure;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::exec::{Cmd, Runner};
 use crate::findings::Scope;
 
@@ -166,6 +167,123 @@ pub fn collect(
         .map_err(|e| format!("unreadable llvm-cov output: {e}")))
 }
 
+/// Parses `gcov --json-format --stdout` NDJSON (one JSON document per `.gcno` file), merging
+/// shared headers across translation units and keeping only files in `scope` (R24).
+pub fn parse_gcov(ndjson: &str, scope: &Scope) -> std::result::Result<Coverage, String> {
+    type FileStats = (BTreeMap<u64, u64>, BTreeMap<(String, u64), u64>);
+    let mut merged: BTreeMap<String, FileStats> = BTreeMap::new();
+    for line in ndjson.lines().filter(|l| !l.trim().is_empty()) {
+        let doc: Value =
+            serde_json::from_str(line).map_err(|e| format!("unreadable gcov output: {e}"))?;
+        let cwd = doc["current_working_directory"].as_str().map(Path::new);
+        for file in doc["files"].as_array().into_iter().flatten() {
+            let Some(raw_path) = file["file"].as_str() else {
+                continue;
+            };
+            let p = Path::new(raw_path);
+            let full = match (p.is_absolute(), cwd) {
+                (false, Some(base)) => base.join(p),
+                _ => p.to_path_buf(),
+            };
+            let Some(rel) = scope.relative(&full) else {
+                continue;
+            };
+            let (lines, funcs) = merged.entry(rel).or_default();
+            for l in file["lines"].as_array().into_iter().flatten() {
+                if let Some(num) = l["line_number"].as_u64() {
+                    let count = l["count"].as_u64().unwrap_or(0);
+                    let entry = lines.entry(num).or_insert(0);
+                    *entry = (*entry).max(count);
+                }
+            }
+            for f in file["functions"].as_array().into_iter().flatten() {
+                if let Some(name) = f["name"].as_str() {
+                    let start = f["start_line"].as_u64().unwrap_or(0);
+                    let count = f["execution_count"].as_u64().unwrap_or(0);
+                    let entry = funcs.entry((name.to_owned(), start)).or_insert(0);
+                    *entry = (*entry).max(count);
+                }
+            }
+        }
+    }
+    let mut coverage = Coverage::default();
+    for (path, (lines_map, funcs_map)) in merged {
+        let lines = Counts {
+            covered: lines_map.values().filter(|&&c| c > 0).count() as u64,
+            count: lines_map.len() as u64,
+        };
+        let functions = Counts {
+            covered: funcs_map.values().filter(|&&c| c > 0).count() as u64,
+            count: funcs_map.len() as u64,
+        };
+        coverage.lines.add(lines);
+        coverage.functions.add(functions);
+        coverage.files.push(FileCoverage {
+            path,
+            lines,
+            functions,
+        });
+    }
+    Ok(coverage)
+}
+
+/// Removes stale `.gcda` files under `build_dir` before running tests so re-runs do not
+/// accumulate counts.
+pub fn clear_gcda(build_dir: &Path) -> Result<()> {
+    for path in collect_ext(build_dir, "gcda") {
+        fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
+    }
+    Ok(())
+}
+
+/// Collects GCC coverage from all `.gcno` files in `build_dir` via `gcov --json-format --stdout`,
+/// running from `log_dir` so nothing is written into the source tree.
+pub fn collect_gcov(
+    runner: &dyn Runner,
+    build_dir: &Path,
+    log_dir: &Path,
+    scope: &Scope,
+) -> Result<std::result::Result<Coverage, String>> {
+    let gcda = collect_ext(build_dir, "gcda");
+    let mut gcno: Vec<String> = collect_ext(build_dir, "gcno")
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    gcno.sort();
+    if gcda.is_empty() || gcno.is_empty() {
+        return Ok(Err(
+            "no coverage data: no instrumented test executable wrote a profile".into(),
+        ));
+    }
+    let cmd = Cmd::new("gcov", log_dir)
+        .args(["--json-format", "--stdout"])
+        .args(gcno);
+    let run = runner.run(&cmd)?;
+    if !run.success() {
+        return Ok(Err(format!("gcov failed: {}", failure(&run))));
+    }
+    Ok(parse_gcov(&String::from_utf8_lossy(&run.stdout), scope))
+}
+
+fn collect_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|e| e == ext) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +394,79 @@ mod tests {
             collect(&runner, &dir.path().join("none"), &binaries, &scope)
                 .unwrap()
                 .is_err()
+        );
+    }
+
+    // T14 AC3 (R24): gcov NDJSON merges shared headers across TUs and keeps 0%-covered units.
+    #[test]
+    fn t14_ac3_parses_gcov_ndjson_merging_headers_and_zero_covered_units() {
+        let scope = Scope::new(Path::new("/tmp/p"), &[], &[]).unwrap();
+        let ndjson = include_str!("../../tests/fixtures/coverage/gcov.ndjson");
+        let cov = parse_gcov(ndjson, &scope).unwrap();
+        let files: Vec<_> = cov
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.lines.describe(), f.functions.describe()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("a.cpp", "75.0% (3/4)".into(), "100.0% (2/2)".into()),
+                ("b.cpp", "0.0% (0/1)".into(), "0.0% (0/1)".into()),
+                ("shared.hpp", "50.0% (1/2)".into(), "50.0% (1/2)".into()),
+            ]
+        );
+        assert_eq!(
+            (cov.lines, cov.functions),
+            (
+                Counts {
+                    covered: 4,
+                    count: 7
+                },
+                Counts {
+                    covered: 3,
+                    count: 5
+                }
+            )
+        );
+    }
+
+    // T14 AC2: collect_gcov invokes gcov --json-format --stdout on sorted .gcno files and errors
+    // when no .gcda profile was written.
+    #[test]
+    fn t14_ac2_collect_gcov_invokes_gcov_and_requires_gcda() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join("a.gcno"), b"").unwrap();
+        let scope = Scope::new(Path::new("/tmp/p"), &[], &[]).unwrap();
+        let empty = FakeRunner::new([]);
+        assert!(
+            collect_gcov(&empty, &build, dir.path(), &scope)
+                .unwrap()
+                .is_err()
+        );
+
+        fs::write(build.join("a.gcda"), b"").unwrap();
+        let ndjson = include_str!("../../tests/fixtures/coverage/gcov.ndjson");
+        let runner = FakeRunner::new([Ok(Output {
+            status: Some(0),
+            stdout: ndjson.as_bytes().to_vec(),
+            ..Output::default()
+        })]);
+        let cov = collect_gcov(&runner, &build, dir.path(), &scope)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cov.lines.covered, 4);
+        let calls = runner.calls();
+        assert_eq!(calls[0].program, "gcov");
+        assert_eq!(
+            calls[0].args,
+            [
+                "--json-format".to_owned(),
+                "--stdout".into(),
+                build.join("a.gcno").display().to_string()
+            ]
         );
     }
 }

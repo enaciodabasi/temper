@@ -21,7 +21,7 @@ use crate::error::{Error, Result};
 use crate::exec::{Cmd, Runner};
 use crate::findings::{RawFinding, Scope, ToolError};
 use crate::project::Project;
-use crate::toolchain::{Compiler, Family, Probes};
+use crate::toolchain::{Compiler, Family, Probes, Status, Tool};
 
 /// What every profile run gets.
 pub struct Ctx<'a> {
@@ -73,25 +73,24 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     let name = build_profile(profile).name();
     let log_dir = ctx.out.join("logs").join(name);
     let with_coverage = profile == DynamicProfile::Coverage;
-    let build = match build::prepare(&build_ctx, build_profile(profile)) {
-        // A project that forces another compiler cannot build with clang's coverage flags, so
-        // the profile is skipped rather than failed (T9 AC2).
-        result if with_coverage => {
-            let log = fs::read(log_dir.join("build.log")).unwrap_or_default();
-            match coverage::compiler_id(&String::from_utf8_lossy(&log)) {
-                Some(id) if !id.contains("Clang") => {
-                    let skipped = Some(format!("skipped: needs clang, project compiler is {id}"));
-                    return Ok(Output {
-                        skipped,
-                        ..Output::default()
-                    });
-                }
-                _ => result?,
-            }
+    let build = build::prepare(&build_ctx, build_profile(profile))?;
+    let detected = detect_compiler(ctx.runner, &ctx.project.root, &build, &log_dir)?;
+    let family = detected.as_ref().map(|(f, _)| *f);
+    if with_coverage {
+        if let Some((Family::Unknown, label)) = &detected {
+            return Ok(Output {
+                skipped: Some(format!(
+                    "skipped: needs GCC or Clang, project compiler is {label}"
+                )),
+                ..Output::default()
+            });
         }
-        result => result?,
-    };
+        check_coverage_tools(ctx.probes, family)?;
+    }
     clear_logs(&log_dir)?;
+    if with_coverage && family == Some(Family::Gcc) {
+        coverage::clear_gcda(&build)?;
+    }
 
     let profiles = log_dir.join("profraw");
     let mut cmd = ctest::command(
@@ -101,7 +100,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         ctx.jobs,
         !with_coverage,
     );
-    if with_coverage {
+    if with_coverage && family == Some(Family::Clang) {
         fs::create_dir_all(&profiles).map_err(|e| Error::io(&profiles, e))?;
         cmd = cmd.env(
             "LLVM_PROFILE_FILE",
@@ -166,7 +165,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         }
     }
     let mut output = classify(name, &reports, &failed, &executables, ctx.source, ctx.out);
-    output.compiler = detect_compiler(ctx.runner, &ctx.project.root, &build, &log_dir)?;
+    output.compiler = detected.map(|(_, label)| label);
     let tool_error = |message| ToolError {
         tool: name.into(),
         path: String::new(),
@@ -174,15 +173,23 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     };
     output.errors.extend(error.map(tool_error));
     if with_coverage {
-        // Only instrumented executables from the build count, not commands such as `cmake -E`.
-        let mut binaries: Vec<PathBuf> = executables
-            .into_values()
-            .filter(|p| p.starts_with(&build))
-            .collect();
-        binaries.sort();
-        binaries.dedup();
         let scope = Scope::new(ctx.source, &[ctx.out], &[])?;
-        match coverage::collect(ctx.runner, &profiles, &binaries, &scope)? {
+        let collected = match family {
+            Some(Family::Gcc) => coverage::collect_gcov(ctx.runner, &build, &log_dir, &scope)?,
+            Some(Family::Clang) => {
+                // Only instrumented executables from the build count, not commands such as `cmake -E`.
+                let mut binaries: Vec<PathBuf> = executables
+                    .into_values()
+                    .filter(|p| p.starts_with(&build))
+                    .collect();
+                binaries.sort();
+                binaries.dedup();
+                coverage::collect(ctx.runner, &profiles, &binaries, &scope)?
+            }
+            // Fake cmake in it_doctor produces no compile database or cache.
+            Some(Family::Unknown) | None => return Ok(output),
+        };
+        match collected {
             Ok(coverage) => output.coverage = Some(coverage),
             Err(message) => output.errors.push(tool_error(message)),
         }
@@ -190,14 +197,29 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     Ok(output)
 }
 
-/// Identifies the compiler that built `build` (from `compile_commands.json`, falling back to the
-/// CMake compiler id in `build.log`).
+fn check_coverage_tools(probes: &Probes, family: Option<Family>) -> Result<()> {
+    let found = |t| matches!(probes.status(t), Status::Found(_));
+    match family {
+        Some(Family::Gcc) if !found(Tool::Gcov) => Err(Error::Environment(
+            "gcov not found (needed by: dynamic coverage with GCC). Install GCC >= 13 or use the temper Docker image (docker/Dockerfile).".into(),
+        )),
+        Some(Family::Clang) if !(found(Tool::LlvmProfdata) && found(Tool::LlvmCov)) => {
+            Err(Error::Environment(
+                "llvm-profdata and llvm-cov not found (needed by: dynamic coverage with Clang). Install LLVM >= 17 or use the temper Docker image (docker/Dockerfile).".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Identifies the compiler family and display label that built `build` (from
+/// `compile_commands.json`, falling back to the CMake compiler id in `build.log`).
 fn detect_compiler(
     runner: &dyn Runner,
     cwd: &Path,
     build: &Path,
     log_dir: &Path,
-) -> Result<Option<String>> {
+) -> Result<Option<(Family, String)>> {
     let units = compdb::load(&build.join("compile_commands.json"))?;
     if let Some(program) = units.iter().find_map(|u| u.args.first()) {
         if let Some(c) = Compiler::probe(runner, cwd, program)? {
@@ -210,18 +232,18 @@ fn detect_compiler(
                 Some(v) => format!("{name} {v}"),
                 None => name.to_owned(),
             };
-            return Ok(Some(label));
+            return Ok(Some((c.family, label)));
         }
     }
     let log = fs::read(log_dir.join("build.log")).unwrap_or_default();
     Ok(
         coverage::compiler_id(&String::from_utf8_lossy(&log)).map(|id| {
             if let Some(v) = id.strip_prefix("GNU ") {
-                format!("gcc {v}")
+                (Family::Gcc, format!("gcc {v}"))
             } else if let Some(v) = id.strip_prefix("Clang ") {
-                format!("clang {v}")
+                (Family::Clang, format!("clang {v}"))
             } else {
-                id
+                (Family::Unknown, id)
             }
         }),
     )
@@ -472,5 +494,40 @@ mod tests {
                 .chain(&out.external)
                 .all(|f| f.tool == "asan-ubsan" && f.level == Level::Error)
         );
+    }
+
+    // T14 AC5: unsupported compilers skip the coverage profile cleanly instead of failing.
+    #[test]
+    fn t14_ac5_skips_coverage_for_unsupported_compiler() {
+        use crate::exec::{FakeRunner, Output as CmdOutput};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(out.join("logs/coverage")).unwrap();
+        fs::write(src.join("CMakeLists.txt"), "project(p CXX)\n").unwrap();
+        let project = Project::find(&src, &crate::config::ProjectConfig::default()).unwrap();
+        let config = Config::default();
+        let probes = Probes::run(&FakeRunner::new([]), &src, []).unwrap();
+        let runner = FakeRunner::new([Ok(CmdOutput {
+            status: Some(0),
+            stdout: b"-- The CXX compiler identification is IntelLLVM 2025.0\n".to_vec(),
+            ..CmdOutput::default()
+        })]);
+        let ctx = Ctx {
+            runner: &runner,
+            project: &project,
+            config: &config,
+            probes: &probes,
+            source: &src,
+            out: &out,
+            jobs: 1,
+        };
+        let res = run(&ctx, DynamicProfile::Coverage).unwrap();
+        assert_eq!(
+            res.skipped.as_deref(),
+            Some("skipped: needs GCC or Clang, project compiler is IntelLLVM 2025.0")
+        );
+        assert!(res.coverage.is_none());
     }
 }
