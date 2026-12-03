@@ -277,7 +277,8 @@ fn t13_ac4_gcc_analyzer_and_cppcheck_without_clang_tidy() {
     assert!(finding_tools.contains(&"cppcheck"), "{finding_tools:?}");
     let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
     assert!(
-        !log.lines().any(|l| l.contains("clang-tidy ") && l.contains("-p")),
+        !log.lines()
+            .any(|l| l.contains("clang-tidy ") && l.contains("-p")),
         "clang-tidy should not be invoked:\n{log}"
     );
 }
