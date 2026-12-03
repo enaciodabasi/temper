@@ -70,10 +70,12 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "cargo install",
         "docker/Dockerfile",
         "sandbox",
+        "init",
         "doctor",
         "static",
         "dynamic",
         "bench",
+        "check",
         "[project]",
         "[static]",
         "[dynamic]",
@@ -131,7 +133,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
     assert!(!cmds.is_empty(), "README.md has no `temper ...` examples");
 
     let top_help = help_output(&["--help"]);
-    let subcommands = ["doctor", "static", "dynamic", "bench"];
+    let subcommands = ["init", "doctor", "static", "dynamic", "bench", "check"];
     let mut sub_help = BTreeMap::new();
     for sub in subcommands {
         sub_help.insert(sub, help_output(&[sub, "--help"]));
@@ -168,6 +170,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
                             | "--base"
                             | "--head"
                             | "--filter"
+                            | "--remote"
                     )
                 {
                     skip_value = true;

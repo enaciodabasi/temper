@@ -3,6 +3,8 @@
 Static analysis, sanitizers, coverage, and benchmarks for CMake C++ projects (C++23 and earlier),
 in one CLI binary (GPL-3.0-only).
 
+- **`init`**: inspect the CMake project and available tools to scaffold `temper.toml` (and
+  optionally a starter `.github/workflows/temper.yml`).
 - **`doctor`**: inspect the project, compilers, C++ standard, and installed tools.
 - **`static`**: run `clang-tidy`, `cppcheck`, and optional `gcc-analyzer`, normalize and
   fingerprint findings, apply `.temper/baseline.json`, and emit SARIF 2.1.0 + JSON/Markdown reports.
@@ -11,6 +13,8 @@ in one CLI binary (GPL-3.0-only).
 - **`bench`**: discover and run Google Benchmark executables, probe CPU noise, optionally pin to a
   CPU, and compare `--base REF` against the working tree or `--head REF` in temporary git worktrees
   using a two-sided Mann-Whitney U test.
+- **`check`**: run `static`, `dynamic`, and optionally `bench` in one command and write a unified
+  summary report under `<out>/check/`.
 
 > **Security note:** `temper` invokes your project's CMake configure, build, test suite, and
 > benchmark binaries directly. It does **not** sandbox project code. Run untrusted projects inside
@@ -50,7 +54,9 @@ docker run --rm --security-opt seccomp=unconfined \
 ## Quick start
 
 ```sh
+temper init
 temper doctor
+temper check
 temper static --update-baseline
 temper static
 temper dynamic --profiles asan-ubsan,tsan,coverage
@@ -70,6 +76,17 @@ Global flags (accepted before or after the subcommand):
 - `--jobs N` — parallel jobs (default: available CPUs)
 - `--config FILE` — configuration file (default: `<DIR>/temper.toml`)
 - `-v` / `--verbose` — increase verbosity
+
+### `temper init`
+
+Inspects `CMakeLists.txt`, `CMakePresets.json`, common third-party directories, and installed tools
+to generate a starter `temper.toml`. Refuses to overwrite existing files unless `--force` is
+passed. Pass `--ci` to also scaffold `.github/workflows/temper.yml`.
+
+```sh
+temper init
+temper init --ci --force
+```
 
 ### `temper doctor`
 
@@ -139,6 +156,19 @@ temper bench --filter BM_Sum
 temper bench --remote rpi4 --base main --filter BM_Sum
 temper bench --remote local,rpi4 --base main --filter BM_Sum
 temper bench --base HEAD~1 --head HEAD --filter BM_Sum
+```
+
+### `temper check`
+
+Runs `static` and `dynamic` (and `bench` when `--bench` or `--base REF` is passed) in a single
+invocation, writing each stage's normal reports plus a combined summary at `<out>/check/report.json`
+and `<out>/check/report.md` (appended to `GITHUB_STEP_SUMMARY`). Use `--skip-static` or
+`--skip-dynamic` to narrow stages, and `--fail-fast` to stop after the first failing stage.
+
+```sh
+temper check
+temper check --changed-since main --fail-fast
+temper check --bench --base main --filter BM_Sum
 ```
 
 ## Configuration (`temper.toml`)

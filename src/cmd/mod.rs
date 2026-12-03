@@ -1,8 +1,10 @@
 //! Subcommand implementations.
 
 pub mod bench;
+pub mod check;
 pub mod doctor;
 pub mod dynamic;
+pub mod init;
 pub mod r#static;
 
 use std::collections::BTreeMap;

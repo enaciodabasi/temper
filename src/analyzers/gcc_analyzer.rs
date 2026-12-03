@@ -59,6 +59,19 @@ impl Analyzer for GccAnalyzer {
                 ..Output::default()
             });
         }
+        let skipped_units = ctx.units.len() - units.len();
+        if skipped_units > 0 {
+            let unsupported: Vec<_> = compilers
+                .iter()
+                .filter(|(_, c)| !is_supported(c.as_ref()))
+                .map(|(p, c)| describe(p, c.as_ref()))
+                .collect();
+            eprintln!(
+                "temper: note: gcc-analyzer skipped {skipped_units} of {} unit(s) (needs GCC >= {MIN_GCC}; found {})",
+                ctx.units.len(),
+                unsupported.join(", ")
+            );
+        }
 
         // Each unit runs in its own compile directory, so relative paths in its command still work.
         let runs = parallel(&units, ctx.jobs, |unit| {
@@ -291,6 +304,48 @@ mod tests {
         );
         assert!(out.findings.is_empty() && out.errors.is_empty());
         assert_eq!(runner.calls().len(), 1);
+    }
+
+    // Mixed-compiler projects analyze only GCC 13+ units without marking the whole analyzer skipped.
+    #[test]
+    fn analyzes_only_gcc_units_in_mixed_compiler_project() {
+        let gcc = version("g++ (GCC) 15.2.0\nCopyright (C) 2025 Free Software Foundation, Inc.\n");
+        let clang = version("clang version 23.1.6\nTarget: x86_64\n");
+        let ok = RunOutput {
+            status: Some(0),
+            stderr: b"{\"runs\":[{\"results\":[]}]}".to_vec(),
+            ..RunOutput::default()
+        };
+        let runner = FakeRunner::new([Ok(gcc), Ok(clang), Ok(ok)]);
+        let units = [
+            Unit {
+                file: "/p/a.cpp".into(),
+                directory: "/p/build".into(),
+                args: args("g++ -c ../a.cpp"),
+            },
+            Unit {
+                file: "/p/b.cpp".into(),
+                directory: "/p/build".into(),
+                args: args("clang++ -c ../b.cpp"),
+            },
+        ];
+        let config = StaticConfig::default();
+        let ctx = Ctx {
+            runner: &runner,
+            source: Path::new("/p"),
+            out: Path::new("/p/out"),
+            db_dir: Path::new("/p/out/db"),
+            units: &units,
+            jobs: 1,
+            config: &config,
+            fix: false,
+        };
+        let out = GccAnalyzer.run(&ctx).unwrap();
+        assert_eq!(out.skipped, None);
+        assert!(out.errors.is_empty());
+        // 2 compiler version probes + 1 analyzer run (for g++ unit only).
+        assert_eq!(runner.calls().len(), 3);
+        assert_eq!(runner.calls()[2].program, "g++");
     }
 
     // R19: a successful compile whose stderr is not a SARIF log is a tool error.

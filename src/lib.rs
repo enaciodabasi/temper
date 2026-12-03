@@ -54,6 +54,15 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Scaffold temper.toml (and optionally a starter CI workflow) for a CMake project.
+    Init {
+        /// Overwrite existing files.
+        #[arg(long)]
+        force: bool,
+        /// Also write .github/workflows/temper.yml.
+        #[arg(long)]
+        ci: bool,
+    },
     /// Report the project, compilers and tools.
     Doctor {
         /// Also probe one or more named [remotes.<NAME>] SSH boards (comma-separated).
@@ -95,6 +104,42 @@ pub enum Command {
         #[arg(long, value_delimiter = ',', value_name = "NAME")]
         remote: Vec<String>,
     },
+    /// Run static analysis, dynamic checks, and optionally benchmarks in one command.
+    Check {
+        /// Static analyzers to run (overrides [static].tools).
+        #[arg(long, value_delimiter = ',')]
+        tools: Vec<StaticTool>,
+        /// Minimum finding level that fails the static gate.
+        #[arg(long)]
+        fail_on: Option<Level>,
+        /// Analyze only translation units changed since REF in the static stage.
+        #[arg(long, value_name = "REF")]
+        changed_since: Option<String>,
+        /// Dynamic profiles to run (overrides [dynamic].profiles).
+        #[arg(long, value_delimiter = ',')]
+        profiles: Vec<DynamicProfile>,
+        /// Also run the bench stage.
+        #[arg(long)]
+        bench: bool,
+        /// Base git revision for benchmark comparison (implies --bench).
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Head git revision for benchmark comparison (requires --base).
+        #[arg(long, value_name = "REF")]
+        head: Option<String>,
+        /// Regex filter for Google Benchmark names.
+        #[arg(long, value_name = "REGEX")]
+        filter: Option<String>,
+        /// Skip the static analysis stage.
+        #[arg(long)]
+        skip_static: bool,
+        /// Skip the dynamic analysis stage.
+        #[arg(long)]
+        skip_dynamic: bool,
+        /// Stop after the first failing or erroring stage.
+        #[arg(long)]
+        fail_fast: bool,
+    },
 }
 
 /// Runs one subcommand. Every subcommand first checks for `CMakeLists.txt` (R8) and the tools it
@@ -108,12 +153,24 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
     }
     // Relative --config and --out paths resolve against -C DIR, as with git -C and make -C.
     let config_file = cli.config.as_ref().map(|p| cli.root.join(p));
-    let config = config::load(&cli.root, config_file.as_deref())?;
-    let project = Project::find(&cli.root, &config.project)?;
     let out = output::dir(
         &cli.root,
         cli.out.as_ref().map(|p| cli.root.join(p)).as_deref(),
     );
+    if let Command::Init { force, ci } = &cli.command {
+        let project = Project::find(&cli.root, &config::ProjectConfig::default())?;
+        output::prepare(&out)?;
+        let runner = ProcessRunner::new(&out);
+        let opts = cmd::init::Options {
+            config_path: config_file.as_deref(),
+            force: *force,
+            ci: *ci,
+        };
+        return cmd::init::run(&project, &runner, &opts);
+    }
+
+    let config = config::load(&cli.root, config_file.as_deref())?;
+    let project = Project::find(&cli.root, &config.project)?;
     output::prepare(&out)?;
     let runner = ProcessRunner::new(&out);
     let jobs = cli
@@ -122,6 +179,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
         .map_or(1, NonZeroUsize::get);
 
     match &cli.command {
+        Command::Init { .. } => unreachable!("handled above"),
         Command::Doctor { remote } => {
             let remotes = resolve_doctor_remotes(&config, remote)?;
             cmd::doctor::run(&project, &config, &out, &runner, &remotes)
@@ -189,6 +247,63 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 jobs,
             };
             cmd::bench::run(&project, &config, &probes, &out, &runner, &opts)
+        }
+        Command::Check {
+            tools,
+            fail_on,
+            changed_since,
+            profiles,
+            bench,
+            base,
+            head,
+            filter,
+            skip_static,
+            skip_dynamic,
+            fail_fast,
+        } => {
+            if base.is_none() && head.is_some() {
+                return Err(Error::Usage("--head requires --base".into()));
+            }
+            let run_static = !*skip_static;
+            let run_dynamic = !*skip_dynamic;
+            let run_bench = *bench || base.is_some();
+            if !run_static && !run_dynamic && !run_bench {
+                return Err(Error::Usage(
+                    "nothing to run: all check stages were skipped".into(),
+                ));
+            }
+            let tools = pick(tools, &config.static_.tools);
+            let profiles = pick(profiles, &config.dynamic.profiles);
+            let mut needs = Vec::new();
+            if run_static {
+                needs.extend(toolchain::static_needs(tools));
+                if changed_since.is_some() {
+                    needs.push(toolchain::Need::One(toolchain::Tool::Git));
+                }
+            }
+            if run_dynamic {
+                needs.extend(toolchain::dynamic_needs(profiles));
+            }
+            if run_bench {
+                needs.extend(toolchain::bench_needs());
+            }
+            needs.extend(toolchain::launcher_need(&config.project));
+            let probes = toolchain::require(&runner, &project.root, "check", &needs)?;
+            let opts = cmd::check::Options {
+                tools,
+                fail_on: *fail_on,
+                changed_since: changed_since.as_deref(),
+                profiles,
+                run_static,
+                run_dynamic,
+                run_bench,
+                base: base.as_deref(),
+                head: head.as_deref(),
+                filter: filter.as_deref(),
+                fail_fast: *fail_fast,
+                jobs,
+            };
+            cmd::check::run(&project, &config, &probes, &out, &runner, &opts)
         }
     }
 }
