@@ -219,9 +219,12 @@ fn ac3_r9_requirements_follow_enabled_tools_and_profiles() {
     assert_eq!(out.status.code(), Some(3));
     let out = env.temper(&["dynamic", "--profiles", "coverage"]);
     assert_eq!(out.status.code(), Some(3));
-    assert!(text(&out.stderr).contains("llvm-cov or gcov not found (needed by: dynamic)"));
+    assert!(text(&out.stderr).contains(
+        "clang++ + llvm-profdata + llvm-cov or g++ + gcov not found (needed by: dynamic)"
+    ));
 
-    // T14 AC1 (R9): coverage preflight passes with GCC+gcov alone or Clang+llvm-cov alone.
+    // T14 AC1 (R9): coverage preflight passes with GCC+gcov or Clang+llvm-profdata+llvm-cov,
+    // and exits 3 on missing llvm-profdata or mismatched compiler/tool pairs.
     let gcc_only = Env::new(&["clang", "clang++", "llvm-profdata", "llvm-cov"], &[]);
     assert_eq!(
         gcc_only
@@ -237,6 +240,22 @@ fn ac3_r9_requirements_follow_enabled_tools_and_profiles() {
             .status
             .code(),
         Some(0)
+    );
+    let no_profdata = Env::new(&["gcov", "llvm-profdata"], &[]);
+    assert_eq!(
+        no_profdata
+            .temper(&["dynamic", "--profiles", "coverage"])
+            .status
+            .code(),
+        Some(3)
+    );
+    let mismatched = Env::new(&["g++", "llvm-cov"], &[]);
+    assert_eq!(
+        mismatched
+            .temper(&["dynamic", "--profiles", "coverage"])
+            .status
+            .code(),
+        Some(3)
     );
 }
 

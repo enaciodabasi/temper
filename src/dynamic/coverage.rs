@@ -1,5 +1,5 @@
-//! Clang source-based coverage: merges the profiles the tests wrote and summarizes them per
-//! project file with `llvm-cov export -summary-only` (R24, R32).
+//! Source coverage: Clang (`llvm-profdata` + `llvm-cov export -summary-only`) and GCC
+//! (`gcov --json-format --stdout`), summarized per project file (R24, R32).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -428,6 +428,28 @@ mod tests {
                     count: 5
                 }
             )
+        );
+        // Overlapping line/function in shared.hpp across two TUs: max-merged without double-counting.
+        let overlap = concat!(
+            r#"{"current_working_directory":"/tmp/p","files":[{"file":"/tmp/p/shared.hpp","functions":[{"name":"_Z3dbli","start_line":1,"execution_count":0}],"lines":[{"line_number":1,"count":0}]}]}"#,
+            "\n",
+            r#"{"current_working_directory":"/tmp/p","files":[{"file":"/tmp/p/shared.hpp","functions":[{"name":"_Z3dbli","start_line":1,"execution_count":2}],"lines":[{"line_number":1,"count":2}]}]}"#,
+        );
+        let merged = parse_gcov(overlap, &scope).unwrap();
+        assert_eq!(merged.files.len(), 1);
+        assert_eq!(
+            merged.lines,
+            Counts {
+                covered: 1,
+                count: 1
+            }
+        );
+        assert_eq!(
+            merged.functions,
+            Counts {
+                covered: 1,
+                count: 1
+            }
         );
     }
 

@@ -159,7 +159,7 @@ pub fn prepare(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
         cmd
     };
 
-    let (flags, link) = if profile == Profile::Coverage {
+    let flags = if profile == Profile::Coverage {
         // Probe configure first so coverage flags match the project's actual compiler (GCC vs Clang).
         step(
             ctx.runner,
@@ -178,7 +178,7 @@ pub fn prepare(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
                     "configure",
                     profile,
                 )?;
-                (flags, link)
+                flags
             }
             // Unknown compiler (skipped by dynamic::run) or fake cmake in it_doctor.
             Some(Family::Unknown) | None => return Ok(dir),
@@ -192,9 +192,8 @@ pub fn prepare(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
             "configure",
             profile,
         )?;
-        (flags, link)
+        flags
     };
-    let _ = link;
 
     let units = compdb::load(&dir.join("compile_commands.json"))?;
     check_flags(

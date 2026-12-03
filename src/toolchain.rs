@@ -98,24 +98,34 @@ impl Tool {
     }
 }
 
-/// One requirement of a subcommand: a tool, or any one of several.
+/// One requirement of a subcommand: a tool, any one of several, or any complete toolset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Need {
     One(Tool),
     AnyOf(&'static [Tool]),
+    AnySet(&'static [&'static [Tool]]),
 }
 
 impl Need {
-    fn tools(&self) -> &[Tool] {
+    fn all_tools(&self) -> Vec<Tool> {
         match self {
-            Need::One(t) => std::slice::from_ref(t),
-            Need::AnyOf(ts) => ts,
+            Need::One(t) => vec![*t],
+            Need::AnyOf(ts) => ts.to_vec(),
+            Need::AnySet(sets) => sets.iter().flat_map(|s| s.iter().copied()).collect(),
         }
     }
 
     /// The missing-tool message, naming the subcommands that need it and how to get it.
     pub fn message(&self, needed_by: &[&str]) -> String {
-        let packages: Vec<_> = self.tools().iter().map(|t| t.entry().1).collect();
+        let mut packages: Vec<&str> = match self {
+            Need::One(t) => vec![t.entry().1],
+            Need::AnyOf(ts) => ts.iter().map(|t| t.entry().1).collect(),
+            Need::AnySet(sets) => sets
+                .iter()
+                .filter_map(|s| s.first().map(|t| t.entry().1))
+                .collect(),
+        };
+        packages.dedup();
         let (needed_by, packages) = (needed_by.join(", "), packages.join(" or "));
         format!("{self} not found (needed by: {needed_by}). Install {packages} or {DOCKER_HINT}.")
     }
@@ -123,13 +133,31 @@ impl Need {
 
 impl fmt::Display for Need {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<_> = self.tools().iter().map(|t| t.program()).collect();
-        f.write_str(&names.join(" or "))
+        match self {
+            Need::One(t) => f.write_str(t.program()),
+            Need::AnyOf(ts) => {
+                let names: Vec<_> = ts.iter().map(|t| t.program()).collect();
+                f.write_str(&names.join(" or "))
+            }
+            Need::AnySet(sets) => {
+                let parts: Vec<String> = sets
+                    .iter()
+                    .map(|s| {
+                        let names: Vec<_> = s.iter().map(|t| t.program()).collect();
+                        names.join(" + ")
+                    })
+                    .collect();
+                f.write_str(&parts.join(" or "))
+            }
+        }
     }
 }
 
 const SANITIZER_COMPILERS: &[Tool] = &[Tool::ClangXx, Tool::Gxx];
-const COVERAGE_TOOLS: &[Tool] = &[Tool::LlvmCov, Tool::Gcov];
+const COVERAGE_SETS: &[&[Tool]] = &[
+    &[Tool::ClangXx, Tool::LlvmProfdata, Tool::LlvmCov],
+    &[Tool::Gxx, Tool::Gcov],
+];
 
 pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
     let analyzers = tools.iter().map(|t| match t {
@@ -144,11 +172,11 @@ pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
 
 pub fn dynamic_needs(profiles: &[DynamicProfile]) -> Vec<Need> {
     let mut needs = vec![Need::One(Tool::Cmake), Need::One(Tool::Ctest)];
-    if !profiles.is_empty() {
+    if profiles.iter().any(|p| *p != DynamicProfile::Coverage) {
         needs.push(Need::AnyOf(SANITIZER_COMPILERS));
     }
     if profiles.contains(&DynamicProfile::Coverage) {
-        needs.push(Need::AnyOf(COVERAGE_TOOLS));
+        needs.push(Need::AnySet(COVERAGE_SETS));
     }
     needs
 }
@@ -213,14 +241,18 @@ impl Probes {
 
     /// The needs that no probed tool satisfies.
     pub fn unmet(&self, needs: &[Need]) -> Vec<Need> {
-        let met = |n: &Need| n.tools().iter().any(|&t| self.found(t));
+        let met = |n: &Need| match n {
+            Need::One(t) => self.found(*t),
+            Need::AnyOf(ts) => ts.iter().any(|&t| self.found(t)),
+            Need::AnySet(sets) => sets.iter().any(|s| s.iter().all(|&t| self.found(t))),
+        };
         needs.iter().filter(|n| !met(n)).copied().collect()
     }
 }
 
 /// Fails with exit 3, naming every missing tool, when `subcommand` cannot run (R9).
 pub fn require(runner: &dyn Runner, cwd: &Path, subcommand: &str, needs: &[Need]) -> Result<()> {
-    let probes = Probes::run(runner, cwd, needs.iter().flat_map(|n| n.tools().to_vec()))?;
+    let probes = Probes::run(runner, cwd, needs.iter().flat_map(|n| n.all_tools()))?;
     let messages: Vec<_> = probes
         .unmet(needs)
         .iter()

@@ -187,7 +187,8 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
                 coverage::collect(ctx.runner, &profiles, &binaries, &scope)?
             }
             // Fake cmake in it_doctor produces no compile database or cache.
-            Some(Family::Unknown) | None => return Ok(output),
+            None => return Ok(output),
+            Some(Family::Unknown) => unreachable!("Family::Unknown returns early above"),
         };
         match collected {
             Ok(coverage) => output.coverage = Some(coverage),
