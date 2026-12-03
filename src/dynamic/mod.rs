@@ -9,8 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use quick_xml::events::Event;
-use quick_xml::{Reader, XmlVersion};
+use ctest::FailedTest;
 use sanitizer_log::{Frame, Report};
 
 use crate::analyzers::failure;
@@ -119,23 +118,20 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     }
 
     let mut reports = read_reports(&log_dir)?;
-    let (mut failed, mut error, mut junit_text) = (Vec::new(), None, None);
+    let (mut failed, mut error) = (Vec::new(), None);
     if !run.success() {
         let junit = log_dir.join(ctest::JUNIT);
-        match fs::read_to_string(&junit).map_err(|e| e.to_string()) {
-            Ok(text) => match ctest::failed_tests(&text).map_err(|e| e.to_string()) {
-                Ok(tests) if !tests.is_empty() || !reports.is_empty() => {
-                    failed = tests;
-                    junit_text = Some(text);
-                }
-                Ok(_) => {
-                    error = Some(format!(
-                        "CTest failed without a failed test: {}",
-                        failure(&run)
-                    ))
-                }
-                Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
-            },
+        match fs::read_to_string(&junit)
+            .map_err(|e| e.to_string())
+            .and_then(|text| ctest::failed_tests(&text).map_err(|e| e.to_string()))
+        {
+            Ok(tests) if !tests.is_empty() || !reports.is_empty() => failed = tests,
+            Ok(_) => {
+                error = Some(format!(
+                    "CTest failed without a failed test: {}",
+                    failure(&run)
+                ))
+            }
             Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
         }
     }
@@ -149,24 +145,36 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         ]);
         ctest::executables(&String::from_utf8_lossy(&ctx.runner.run(&show)?.stdout))
     };
-    if let Some(junit) = &junit_text {
-        // GCC's libubsan writes to stderr (captured in JUnit <system-out>) rather than log_path.
-        let reported_exes: BTreeSet<String> = reports.iter().map(|(e, _)| e.clone()).collect();
-        for (test, out) in failed_outputs(junit) {
-            let exe = executables
-                .get(&test)
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(test);
-            if reported_exes.contains(&exe) {
-                continue;
-            }
-            for report in sanitizer_log::parse(&out) {
-                reports.push((exe.clone(), report));
-            }
+    // GCC's libubsan writes to stderr (captured in JUnit <system-out>) rather than log_path.
+    let reported_exes: BTreeSet<String> = reports.iter().map(|(e, _)| e.clone()).collect();
+    let mut inline_covered = BTreeSet::new();
+    for test in &failed {
+        let parsed = sanitizer_log::parse(&test.output);
+        if parsed.is_empty() {
+            continue;
+        }
+        inline_covered.insert(test.name.clone());
+        let exe = executables
+            .get(&test.name)
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| test.name.clone());
+        if reported_exes.contains(&exe) {
+            continue;
+        }
+        for report in parsed {
+            reports.push((exe.clone(), report));
         }
     }
-    let mut output = classify(name, &reports, &failed, &executables, ctx.source, ctx.out);
+    let mut output = classify(
+        name,
+        &reports,
+        &failed,
+        &inline_covered,
+        &executables,
+        ctx.source,
+        ctx.out,
+    );
     output.compiler = detected.map(|(_, label)| label);
     let tool_error = |message| ToolError {
         tool: name.into(),
@@ -252,60 +260,6 @@ fn detect_compiler(
     )
 }
 
-/// `<system-out>` text for each failed `<testcase>` in CTest's JUnit XML.
-fn failed_outputs(junit: &str) -> Vec<(String, String)> {
-    let mut reader = Reader::from_str(junit);
-    let mut out = Vec::new();
-    let mut current: Option<String> = None;
-    let mut in_sysout = false;
-    let mut text = String::new();
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) if e.name().as_ref() == "testcase" => {
-                let attr = |n| {
-                    e.try_get_attribute(n).ok().flatten().and_then(|a| {
-                        a.normalized_value(XmlVersion::Implicit1_0)
-                            .ok()
-                            .map(|v| v.into_owned())
-                    })
-                };
-                current = attr("name").filter(|_| attr("status").as_deref() == Some("fail"));
-            }
-            Ok(Event::Start(e)) if e.name().as_ref() == "system-out" && current.is_some() => {
-                in_sysout = true;
-                text.clear();
-            }
-            Ok(Event::Text(e)) if in_sysout => text.push_str(e.as_ref()),
-            Ok(Event::GeneralRef(e)) if in_sysout => {
-                let s = match e.as_ref() {
-                    "lt" => "<",
-                    "gt" => ">",
-                    "amp" => "&",
-                    "quot" => "\"",
-                    "apos" => "'",
-                    _ => "",
-                };
-                text.push_str(s);
-            }
-            Ok(Event::End(e)) if e.name().as_ref() == "system-out" && in_sysout => {
-                in_sysout = false;
-                if let Some(name) = current.as_ref() {
-                    if !text.is_empty() {
-                        out.push((name.clone(), std::mem::take(&mut text)));
-                    }
-                }
-            }
-            Ok(Event::End(e)) if e.name().as_ref() == "testcase" => {
-                current = None;
-                in_sysout = false;
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    out
-}
-
 /// Deletes the reports, JUnit file and coverage profiles of an earlier run, so they do not count
 /// again.
 fn clear_logs(dir: &Path) -> Result<()> {
@@ -356,13 +310,15 @@ fn read_reports(dir: &Path) -> Result<Vec<(String, Report)>> {
 }
 
 /// One finding per sanitizer report, and a `test-failure` finding, at the project's
-/// `CMakeLists.txt`, for each failed test whose executable left no report (R21, R22). Reports
-/// are matched by executable, so when several tests share one, a report from one of them also
-/// covers the others' failures.
+/// `CMakeLists.txt`, for each failed test not accounted for by a sanitizer report (R21, R22).
+/// When multiple failed tests share one executable, only tests that produced inline sanitizer
+/// output or terminated with a sanitizer crash/abort are treated as covered by the executable's
+/// sanitizer log, so plain assertion failures in sibling tests are not masked.
 pub fn classify(
     profile: &str,
     reports: &[(String, Report)],
-    failed: &[(String, String)],
+    failed: &[FailedTest],
+    inline_covered: &BTreeSet<String>,
     executables: &BTreeMap<String, PathBuf>,
     source: &Path,
     out: &Path,
@@ -397,20 +353,44 @@ pub fn classify(
         line: 0,
         column: 0,
     };
-    for (test, why) in failed {
-        let reported = executables
-            .get(test)
-            .and_then(|exe| exe.file_name())
-            .is_some_and(|exe| reports.iter().any(|(e, _)| exe == e.as_str()));
-        if !reported {
+    let mut failed_by_exe: BTreeMap<&str, usize> = BTreeMap::new();
+    for test in failed {
+        if let Some(exe) = executables
+            .get(&test.name)
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            *failed_by_exe.entry(exe).or_insert(0) += 1;
+        }
+    }
+    for test in failed {
+        let exe = executables
+            .get(&test.name)
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str());
+        let exe_has_report = exe.is_some_and(|e| reports.iter().any(|(r, _)| r == e));
+        let shared = exe.is_some_and(|e| failed_by_exe.get(e).copied().unwrap_or(0) > 1);
+        let covered = inline_covered.contains(&test.name)
+            || (exe_has_report && (!shared || looks_like_sanitizer_failure(test)));
+        if !covered {
             output.findings.push(finding(
                 "test-failure",
-                format!("test {test} failed: {why}"),
+                format!("test {} failed: {}", test.name, test.message),
                 Some(&cmakelists),
             ));
         }
     }
     output
+}
+
+fn looks_like_sanitizer_failure(test: &FailedTest) -> bool {
+    let msg = test.message.to_ascii_lowercase();
+    msg.contains("aborted")
+        || msg.contains("sigabrt")
+        || msg.contains("segfault")
+        || msg.contains("exception")
+        || test.output.contains("Sanitizer:")
+        || test.output.contains("runtime error:")
 }
 
 #[cfg(test)]
@@ -444,8 +424,16 @@ mod tests {
             ),
         ];
         let failed = [
-            ("uaf".to_owned(), "Failed".to_owned()),
-            ("plain".to_owned(), "Timeout".to_owned()),
+            FailedTest {
+                name: "uaf".into(),
+                message: "Failed".into(),
+                output: String::new(),
+            },
+            FailedTest {
+                name: "plain".into(),
+                message: "Timeout".into(),
+                output: String::new(),
+            },
         ];
         let exes = BTreeMap::from([
             ("uaf".to_owned(), PathBuf::from("/p/build/uaf_test")),
@@ -455,6 +443,7 @@ mod tests {
             "asan-ubsan",
             &reports,
             &failed,
+            &BTreeSet::new(),
             &exes,
             Path::new("/p"),
             Path::new("/p/.temper/out"),

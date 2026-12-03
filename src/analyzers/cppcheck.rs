@@ -7,10 +7,11 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::{Analyzer, Ctx, Output, failure};
+use crate::compdb;
 use crate::config::Level;
 use crate::error::{Error, Result};
 use crate::exec::Cmd;
-use crate::findings::{RawFinding, ToolError};
+use crate::findings::{RawFinding, Scope, ToolError};
 use crate::toolchain::Tool;
 
 /// Result ids that mean cppcheck could not analyze a file, rather than a defect in it.
@@ -33,13 +34,27 @@ impl Analyzer for Cppcheck {
     }
 
     fn run(&self, ctx: &Ctx) -> Result<Output> {
+        let project_db = if ctx.config.cppcheck_exclude.is_empty() {
+            ctx.db_dir.join("compile_commands.json")
+        } else {
+            let scope = Scope::new(ctx.source, &[ctx.out], &ctx.config.cppcheck_exclude)?;
+            let units: Vec<_> = ctx
+                .units
+                .iter()
+                .filter(|u| scope.relative(&u.file).is_some())
+                .cloned()
+                .collect();
+            if units.is_empty() {
+                return Ok(Output::default());
+            }
+            let dir = ctx.out.join("static/compdb-cppcheck");
+            compdb::write(&compdb::for_clang(&units), &dir)?;
+            dir.join("compile_commands.json")
+        };
         let cache = ctx.out.join("cache/cppcheck");
         fs::create_dir_all(&cache).map_err(|e| Error::io(&cache, e))?;
-        let cmd = Cmd::new("cppcheck", ctx.source).args([
-            format!(
-                "--project={}",
-                ctx.db_dir.join("compile_commands.json").display()
-            ),
+        let mut cmd = Cmd::new("cppcheck", ctx.source).args([
+            format!("--project={}", project_db.display()),
             "--xml".into(),
             "--xml-version=2".into(),
             "--enable=warning,style,performance,portability".into(),
@@ -48,6 +63,7 @@ impl Analyzer for Cppcheck {
             format!("--cppcheck-build-dir={}", cache.display()),
             "--quiet".into(),
         ]);
+        cmd = cmd.args(ctx.config.cppcheck_args.iter().cloned());
         let run = ctx.runner.run(&cmd)?;
         let mut output = parse(&String::from_utf8_lossy(&run.stderr)).unwrap_or_else(|e| Output {
             errors: vec![tool_error(

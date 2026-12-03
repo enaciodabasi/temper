@@ -87,6 +87,8 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "exclude",
         "fail_on",
         "clang_tidy_checks",
+        "cppcheck_args",
+        "cppcheck_exclude",
         "profiles",
         "ctest_args",
         "test_timeout_s",

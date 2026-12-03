@@ -136,6 +136,8 @@ tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer"
 exclude = []                         # glob patterns relative to project root
 fail_on = "warning"                  # "note" | "warning" | "error"
 # clang_tidy_checks = ""             # overrides default checks
+cppcheck_args = []                   # extra arguments passed to cppcheck
+cppcheck_exclude = []                # glob patterns skipped by cppcheck only
 
 [dynamic]
 profiles = ["asan-ubsan", "tsan"]    # also supports "coverage"

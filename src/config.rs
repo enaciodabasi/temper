@@ -39,6 +39,8 @@ pub struct StaticConfig {
     pub exclude: Vec<String>,
     pub fail_on: Level,
     pub clang_tidy_checks: Option<String>,
+    pub cppcheck_args: Vec<String>,
+    pub cppcheck_exclude: Vec<String>,
 }
 
 impl Default for StaticConfig {
@@ -48,6 +50,8 @@ impl Default for StaticConfig {
             exclude: Vec::new(),
             fail_on: Level::Warning,
             clang_tidy_checks: None,
+            cppcheck_args: Vec::new(),
+            cppcheck_exclude: Vec::new(),
         }
     }
 }
