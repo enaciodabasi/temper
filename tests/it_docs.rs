@@ -153,6 +153,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
                             | "--config"
                             | "--tools"
                             | "--fail-on"
+                            | "--changed-since"
                             | "--profiles"
                             | "--base"
                             | "--head"

@@ -330,3 +330,145 @@ fn t16_ac2_ac3_cppcheck_exclude_and_args() {
         "expected --suppress=uninitvar in commands.log:\n{log}"
     );
 }
+
+fn git(root: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .expect("failed to start git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn init_git_repo(root: &Path) {
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.name", "test"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "initial"]);
+}
+
+#[test]
+fn changed_since_analyzes_only_changed_tu_and_skips_clean_tree() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    init_git_repo(root);
+
+    // Clean tree: nothing changed since HEAD -> exits 0 without running analyzers.
+    let out = temper(
+        root,
+        &["static", "--changed-since", "HEAD"],
+        &root.join("s1.md"),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("no project translation units changed since HEAD"),
+        "{stderr}"
+    );
+    assert_eq!(report(root)["findings"].as_array().unwrap().len(), 0);
+
+    // Modify only null.cpp -> only null.cpp is analyzed, uninit.cpp is skipped.
+    let null_path = root.join("null.cpp");
+    let orig = fs::read_to_string(&null_path).unwrap();
+    fs::write(&null_path, format!("{orig}\n// touched\n")).unwrap();
+
+    let out = temper(
+        root,
+        &["static", "--changed-since", "HEAD", "--jobs", "2"],
+        &root.join("s2.md"),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let rep = report(root);
+    let findings = rep["findings"].as_array().unwrap();
+    assert!(!findings.is_empty(), "{rep:#}");
+    assert!(
+        findings.iter().all(|f| f["path"] == "null.cpp"),
+        "expected findings only in null.cpp: {findings:#?}"
+    );
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l.contains("cmd=clang-tidy") && l.contains("null.cpp")),
+        "{log}"
+    );
+    assert!(
+        !log.lines()
+            .any(|l| l.contains("cmd=clang-tidy") && l.contains("uninit.cpp")),
+        "{log}"
+    );
+}
+
+#[test]
+fn changed_since_tracks_header_deps_via_ninja() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    fs::write(root.join("common.hpp"), "#pragma once\n").unwrap();
+    let null_path = root.join("null.cpp");
+    let orig = fs::read_to_string(&null_path).unwrap();
+    fs::write(&null_path, format!("#include \"common.hpp\"\n{orig}")).unwrap();
+    init_git_repo(root);
+
+    // Touch only the header included by null.cpp (not uninit.cpp).
+    fs::write(root.join("common.hpp"), "#pragma once\n// updated\n").unwrap();
+
+    let out = temper(
+        root,
+        &["static", "--changed-since", "HEAD", "--jobs", "2"],
+        &root.join("summary.md"),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let rep = report(root);
+    let findings = rep["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| f["path"] == "null.cpp"),
+        "expected findings from null.cpp: {findings:#?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|f| f["path"] == "null.cpp" || f["path"] == "common.hpp"),
+        "expected findings only from null.cpp or common.hpp: {findings:#?}"
+    );
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    assert!(
+        log.contains("cmd=ninja") && log.contains("-t deps"),
+        "{log}"
+    );
+    assert!(
+        !log.lines()
+            .any(|l| l.contains("cmd=clang-tidy") && l.contains("uninit.cpp")),
+        "uninit.cpp should not be analyzed:\n{log}"
+    );
+}
+
+#[test]
+fn changed_since_invalid_ref_exits_3() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    init_git_repo(root);
+
+    let out = temper(
+        root,
+        &["static", "--changed-since", "no-such-ref"],
+        &root.join("summary.md"),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("cannot resolve git ref"), "{stderr}");
+}

@@ -9,6 +9,7 @@ pub mod analyzers;
 pub mod baseline;
 pub mod bench;
 pub mod build;
+pub mod changed;
 pub mod cmd;
 pub mod compdb;
 pub mod config;
@@ -62,6 +63,9 @@ pub enum Command {
         update_baseline: bool,
         #[arg(long)]
         fail_on: Option<Level>,
+        /// Analyze only translation units changed since REF (and those including changed headers).
+        #[arg(long, value_name = "REF")]
+        changed_since: Option<String>,
     },
     /// Run the test suite under sanitizer and coverage profiles.
     Dynamic {
@@ -109,18 +113,24 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             tools,
             update_baseline,
             fail_on,
+            changed_since,
         } => {
+            if *update_baseline && changed_since.is_some() {
+                return Err(Error::Usage(
+                    "--changed-since cannot be combined with --update-baseline".into(),
+                ));
+            }
             let tools = pick(tools, &config.static_.tools);
-            let probes = toolchain::require(
-                &runner,
-                &project.root,
-                "static",
-                &toolchain::static_needs(tools),
-            )?;
+            let mut needs = toolchain::static_needs(tools);
+            if changed_since.is_some() {
+                needs.push(toolchain::Need::One(toolchain::Tool::Git));
+            }
+            let probes = toolchain::require(&runner, &project.root, "static", &needs)?;
             let opts = cmd::r#static::Options {
                 tools,
                 update_baseline: *update_baseline,
                 fail_on: *fail_on,
+                changed_since: changed_since.as_deref(),
                 jobs,
             };
             cmd::r#static::run(&project, &config, &probes, &out, &runner, &opts)
