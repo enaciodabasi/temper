@@ -19,6 +19,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("clang++", "@clang.txt"),
     ("gcc", "@gxx.txt"),
     ("g++", "@gxx.txt"),
+    ("gcov", "@gxx.txt"),
     ("cc", "@gxx.txt"),
     ("c++", "@gxx.txt"),
     ("llvm-profdata", "@llvm-cov.txt"),
@@ -121,6 +122,7 @@ fn ac1_r7_reports_project_compilers_tools_and_standard() {
         &["cppcheck", "2.22.0"],
         &["clang++", "23.1.6"],
         &["g++", "15.2.0"],
+        &["gcov", "15.2.0"],
         &["llvm-profdata", "23.1.6"],
         &["llvm-cov", "23.1.6"],
         &["git", "2.43.0"],
@@ -205,7 +207,7 @@ fn ac3_r9_missing_tool_exits_3_with_hint() {
 // AC3 (R9): only enabled analyzers and profiles count, from temper.toml or the command line.
 #[test]
 fn ac3_r9_requirements_follow_enabled_tools_and_profiles() {
-    let env = Env::new(&["clang-tidy", "llvm-cov"], &[]);
+    let env = Env::new(&["clang-tidy", "llvm-cov", "gcov"], &[]);
     fs::write(
         env.root().join("temper.toml"),
         "[static]\ntools = [\"cppcheck\"]\n",
@@ -217,7 +219,25 @@ fn ac3_r9_requirements_follow_enabled_tools_and_profiles() {
     assert_eq!(out.status.code(), Some(3));
     let out = env.temper(&["dynamic", "--profiles", "coverage"]);
     assert_eq!(out.status.code(), Some(3));
-    assert!(text(&out.stderr).contains("llvm-cov not found (needed by: dynamic)"));
+    assert!(text(&out.stderr).contains("llvm-cov or gcov not found (needed by: dynamic)"));
+
+    // T14 AC1 (R9): coverage preflight passes with GCC+gcov alone or Clang+llvm-cov alone.
+    let gcc_only = Env::new(&["clang", "clang++", "llvm-profdata", "llvm-cov"], &[]);
+    assert_eq!(
+        gcc_only
+            .temper(&["dynamic", "--profiles", "coverage"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let clang_only = Env::new(&["gcc", "g++", "gcov"], &[]);
+    assert_eq!(
+        clang_only
+            .temper(&["dynamic", "--profiles", "coverage"])
+            .status
+            .code(),
+        Some(0)
+    );
 }
 
 // AC3 (R9): dynamic needs a sanitizer-capable compiler: clang++ or g++.

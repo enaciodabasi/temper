@@ -75,18 +75,16 @@ fn ac1_r10_each_profile_builds_in_its_own_dir() {
         let export =
             |l: &str| l.starts_with("CMAKE_EXPORT_COMPILE_COMMANDS:") && l.ends_with("=ON");
         assert!(cache.lines().any(export), "{}", profile.name());
-        let want = match profile {
-            Profile::Static => "",
-            Profile::AsanUbsan => "-fsanitize=address,undefined",
-            Profile::Tsan => "-fsanitize=thread",
-            Profile::Coverage => "-fcoverage-mapping",
-            Profile::Bench => "CMAKE_BUILD_TYPE:STRING=Release",
+        let ok = match profile {
+            Profile::Static => true,
+            Profile::AsanUbsan => cache.contains("-fsanitize=address,undefined"),
+            Profile::Tsan => cache.contains("-fsanitize=thread"),
+            Profile::Coverage => {
+                cache.contains("--coverage") || cache.contains("-fcoverage-mapping")
+            }
+            Profile::Bench => cache.contains("CMAKE_BUILD_TYPE:STRING=Release"),
         };
-        assert!(
-            cache.contains(want),
-            "{}: {want} not in cache",
-            profile.name()
-        );
+        assert!(ok, "{}: expected profile flags in cache", profile.name());
         let log = out
             .path()
             .join("logs")
