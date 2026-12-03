@@ -81,11 +81,18 @@ fn ac1_ac2_ac3_ac5_buggy_project_fails_the_gate() {
         "asan-ubsan asan/heap-use-after-free use_after_free_test.cpp:7",
         "asan-ubsan ubsan/signed-integer-overflow helpers.cpp:4",
         "asan-ubsan test-failure CMakeLists.txt:0",
-        "tsan tsan/data-race helpers.cpp:8",
         "tsan test-failure CMakeLists.txt:0",
     ] {
         assert!(found.iter().any(|f| f == want), "{want} not in {found:#?}");
     }
+    // GCC (-O1) attributes the data race in bump() to line 7, Clang to line 8.
+    assert!(
+        found
+            .iter()
+            .any(|f| f == "tsan tsan/data-race helpers.cpp:7"
+                || f == "tsan tsan/data-race helpers.cpp:8"),
+        "tsan/data-race in helpers.cpp not in {found:#?}"
+    );
     // Tests with a sanitizer report are not also reported as plain test failures.
     assert_eq!(
         found.iter().filter(|f| f.contains("test-failure")).count(),
@@ -126,6 +133,22 @@ fn ac1_ac2_ac3_ac5_buggy_project_fails_the_gate() {
             .unwrap()
             .contains("# temper dynamic: fail")
     );
+
+    // T13 AC1 (R10, R20): sanitizer builds do not force -DCMAKE_C_COMPILER or -DCMAKE_CXX_COMPILER.
+    let commands = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    assert!(
+        !commands.contains("-DCMAKE_C_COMPILER=") && !commands.contains("-DCMAKE_CXX_COMPILER="),
+        "expected project default compiler without forced override:\n{commands}"
+    );
+    // T13 AC2 (R21, R22): report records the actual GCC compiler used in the Docker image.
+    for tool in report["tools"].as_array().unwrap() {
+        let ver = tool["version"].as_str().unwrap();
+        assert!(
+            ver.starts_with("gcc "),
+            "expected gcc version for {}: {ver}",
+            tool["name"]
+        );
+    }
 }
 
 // AC1 (R20): a project whose tests pass under both sanitizers passes.
@@ -253,4 +276,36 @@ fn t9_ac2_coverage_is_skipped_without_clang() {
         "{version}"
     );
     assert!(report.get("coverage").is_none(), "{report:#}");
+}
+
+// T13 AC3 (R20, R21): when a project selects Clang via project.cmake_args, temper builds with
+// Clang, records Clang in report.json, passes on clean and gates on buggy.
+#[test]
+fn t13_ac3_clang_configured_via_cmake_args() {
+    if !have_tools() {
+        return;
+    }
+    let clang_cfg = "[project]\ncmake_args = [\"-DCMAKE_C_COMPILER=clang\", \"-DCMAKE_CXX_COMPILER=clang++\"]\n";
+
+    let clean = copy_project("clean");
+    fs::write(clean.path().join("temper.toml"), clang_cfg).unwrap();
+    let out = temper(clean.path(), &["dynamic", "--profiles", "asan-ubsan,tsan"]);
+    let clean_report = report(clean.path());
+    assert_eq!(out.status.code(), Some(0), "{clean_report:#}");
+    for tool in clean_report["tools"].as_array().unwrap() {
+        let ver = tool["version"].as_str().unwrap();
+        assert!(
+            ver.starts_with("clang "),
+            "expected clang version for {}: {ver}",
+            tool["name"]
+        );
+    }
+
+    let buggy = copy_project("buggy");
+    fs::write(buggy.path().join("temper.toml"), clang_cfg).unwrap();
+    let out = temper(buggy.path(), &["dynamic", "--profiles", "asan-ubsan"]);
+    let buggy_report = report(buggy.path());
+    assert_eq!(out.status.code(), Some(1), "{buggy_report:#}");
+    let ver = buggy_report["tools"][0]["version"].as_str().unwrap();
+    assert!(ver.starts_with("clang "), "expected clang version: {ver}");
 }

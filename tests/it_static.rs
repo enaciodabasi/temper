@@ -242,3 +242,43 @@ fn t7_gcc_analyzer_runs_when_listed() {
         assert_eq!(runs, 1, "{unit}:\n{log}");
     }
 }
+
+// T13 AC4: configuring static.tools = ["gcc-analyzer", "cppcheck"] runs both tools on a GCC
+// project without invoking clang-tidy.
+#[test]
+fn t13_ac4_gcc_analyzer_and_cppcheck_without_clang_tidy() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    fs::write(
+        root.join("temper.toml"),
+        "[static]\ntools = [\"gcc-analyzer\", \"cppcheck\"]\n",
+    )
+    .unwrap();
+    let out = temper(root, &["static"], &root.join("summary.md"));
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+    let tool_names: Vec<_> = report["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tool_names, ["gcc-analyzer", "cppcheck"]);
+    let finding_tools: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["tool"].as_str().unwrap())
+        .collect();
+    assert!(finding_tools.contains(&"gcc-analyzer"), "{finding_tools:?}");
+    assert!(finding_tools.contains(&"cppcheck"), "{finding_tools:?}");
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    assert!(
+        !log.lines()
+            .any(|l| l.contains("clang-tidy ") && l.contains("-p")),
+        "clang-tidy should not be invoked:\n{log}"
+    );
+}
