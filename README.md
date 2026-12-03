@@ -86,8 +86,14 @@ Builds the `static` profile, rewrites `compile_commands.json` for Clang if neede
 selected analyzers, applies `.temper/baseline.json`, and writes `<out>/static/findings.sarif`,
 `<out>/static/report.json`, and `<out>/static/report.md`.
 
+Pass `--changed-since REF` to analyze only translation units changed since `REF` (including
+untracked files and units that include a changed header via Ninja `.ninja_deps`; falls back to
+all units if a header changed without Ninja dependency data). Cannot be combined with
+`--update-baseline`.
+
 ```sh
 temper static --tools clang-tidy,cppcheck,gcc-analyzer --fail-on warning
+temper static --changed-since main
 temper static --update-baseline
 ```
 

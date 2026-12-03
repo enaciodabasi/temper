@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::analyzers::{self, Ctx};
 use crate::baseline::Baseline;
 use crate::build::{self, Profile};
+use crate::changed;
 use crate::cmd;
 use crate::compdb;
 use crate::config::{Config, Level, StaticTool};
@@ -21,6 +22,7 @@ pub struct Options<'a> {
     pub tools: &'a [StaticTool],
     pub update_baseline: bool,
     pub fail_on: Option<Level>,
+    pub changed_since: Option<&'a str>,
     pub jobs: usize,
 }
 
@@ -32,29 +34,68 @@ pub fn run(
     runner: &(dyn Runner + Sync),
     opts: &Options,
 ) -> Result<Verdict> {
-    let build_ctx = build::Ctx {
-        runner,
-        project,
-        config: &config.project,
-        probes,
-        out,
-        jobs: opts.jobs,
-    };
-    let build_dir = build::prepare(&build_ctx, Profile::Static)?;
+    let changed = opts
+        .changed_since
+        .map(|since| changed::changed_files(runner, &project.root, since))
+        .transpose()?;
+
     let canonical = |p: &Path| fs::canonicalize(p).map_err(|e| Error::io(p, e));
     let (source, out) = (canonical(&project.source_dir)?, canonical(out)?);
     let dir = out.join("static");
-
-    let units = compdb::load(&build_dir.join("compile_commands.json"))?;
     let scope = Scope::new(&source, &[&out], &config.static_.exclude)?;
-    // Excluded units are not analyzed at all, so their failures cannot fail the run.
-    let units: Vec<_> = compdb::project_units(units, &source, &[&out])
-        .into_iter()
-        .filter(|u| scope.relative(&u.file).is_some())
-        .collect();
-    if units.is_empty() {
-        eprintln!("temper: note: no project translation units in the compile database");
-    }
+
+    let units = if let Some(files) = &changed {
+        let since = opts.changed_since.expect("changed implies changed_since");
+        if files.is_empty() {
+            eprintln!("temper: note: no project translation units changed since {since}");
+            Vec::new()
+        } else {
+            let build_ctx = build::Ctx {
+                runner,
+                project,
+                config: &config.project,
+                probes,
+                out: &out,
+                jobs: opts.jobs,
+            };
+            let build_dir = build::prepare(&build_ctx, Profile::Static)?;
+            let all = compdb::load(&build_dir.join("compile_commands.json"))?;
+            let project_units: Vec<_> = compdb::project_units(all, &source, &[&out])
+                .into_iter()
+                .filter(|u| scope.relative(&u.file).is_some())
+                .collect();
+            let filtered = changed::filter_units(runner, &build_dir, project_units, files);
+            if filtered.fell_back_to_all {
+                eprintln!(
+                    "temper: note: header changed since {since} without Ninja deps; analyzing all units"
+                );
+            }
+            if filtered.units.is_empty() {
+                eprintln!("temper: note: no project translation units changed since {since}");
+            }
+            filtered.units
+        }
+    } else {
+        let build_ctx = build::Ctx {
+            runner,
+            project,
+            config: &config.project,
+            probes,
+            out: &out,
+            jobs: opts.jobs,
+        };
+        let build_dir = build::prepare(&build_ctx, Profile::Static)?;
+        let units = compdb::load(&build_dir.join("compile_commands.json"))?;
+        // Excluded units are not analyzed at all, so their failures cannot fail the run.
+        let units: Vec<_> = compdb::project_units(units, &source, &[&out])
+            .into_iter()
+            .filter(|u| scope.relative(&u.file).is_some())
+            .collect();
+        if units.is_empty() {
+            eprintln!("temper: note: no project translation units in the compile database");
+        }
+        units
+    };
     let db_dir = dir.join("compdb-clang");
     compdb::write(&compdb::for_clang(&units), &db_dir)?;
 

@@ -209,3 +209,18 @@ fn ac4_r4_usage_and_environment_exit_codes() {
     let out = temper(dir.path(), &["doctor", "--out", blocked.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
 }
+
+#[test]
+fn static_changed_since_rejects_update_baseline() {
+    let dir = project();
+    let out = temper(
+        dir.path(),
+        &["static", "--changed-since", "HEAD", "--update-baseline"],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("--changed-since cannot be combined with --update-baseline"),
+        "{}",
+        stderr(&out)
+    );
+}
