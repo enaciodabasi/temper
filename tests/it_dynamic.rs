@@ -373,7 +373,11 @@ fn t15_ac2_tsan_suppression_file_suppresses_race() {
     let out = temper(root, &["dynamic", "--profiles", "tsan"]);
     let report = report(root);
     assert_eq!(out.status.code(), Some(0), "{report:#}");
-    assert_eq!(report["findings"].as_array().unwrap().len(), 0, "{report:#}");
+    assert_eq!(
+        report["findings"].as_array().unwrap().len(),
+        0,
+        "{report:#}"
+    );
 }
 
 // T15 AC3 (R3): a missing suppression file fails with exit 2 naming the file before CTest runs.

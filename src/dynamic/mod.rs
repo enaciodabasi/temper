@@ -73,6 +73,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     let name = build_profile(profile).name();
     let log_dir = ctx.out.join("logs").join(name);
     let with_coverage = profile == DynamicProfile::Coverage;
+    let suppressions = ctest::resolve_suppressions(&ctx.project.root, &ctx.config.dynamic)?;
     let build = build::prepare(&build_ctx, build_profile(profile))?;
     let detected = detect_compiler(ctx.runner, &ctx.project.root, &build, &log_dir)?;
     let family = detected.as_ref().map(|(f, _)| *f);
@@ -97,6 +98,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         &build,
         &log_dir,
         &ctx.config.dynamic,
+        &suppressions,
         ctx.jobs,
         !with_coverage,
     );
@@ -173,7 +175,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     };
     output.errors.extend(error.map(tool_error));
     if with_coverage {
-        let scope = Scope::new(ctx.source, &[ctx.out], &[])?;
+        let scope = Scope::new(ctx.source, &[ctx.out], &ctx.config.dynamic.exclude)?;
         let collected = match family {
             Some(Family::Gcc) => coverage::collect_gcov(ctx.runner, &build, &log_dir, &scope)?,
             Some(Family::Clang) => {
