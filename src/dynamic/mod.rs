@@ -5,20 +5,23 @@ pub mod coverage;
 pub mod ctest;
 pub mod sanitizer_log;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use quick_xml::events::Event;
+use quick_xml::{Reader, XmlVersion};
 use sanitizer_log::{Frame, Report};
 
 use crate::analyzers::failure;
 use crate::build::{self, Profile};
+use crate::compdb;
 use crate::config::{Config, DynamicProfile, Level};
 use crate::error::{Error, Result};
 use crate::exec::{Cmd, Runner};
 use crate::findings::{RawFinding, Scope, ToolError};
 use crate::project::Project;
-use crate::toolchain::Probes;
+use crate::toolchain::{Compiler, Family, Probes};
 
 /// What every profile run gets.
 pub struct Ctx<'a> {
@@ -43,6 +46,8 @@ pub struct Output {
     pub errors: Vec<ToolError>,
     /// Project coverage, from the `coverage` profile (R24).
     pub coverage: Option<coverage::Coverage>,
+    /// Compiler actually used to build the profile, e.g. `gcc 15.2.0` or `clang 23.1.6`.
+    pub compiler: Option<String>,
     /// Why the profile did not run, shown in place of its compiler version in the report.
     pub skipped: Option<String>,
 }
@@ -112,21 +117,24 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         )));
     }
 
-    let reports = read_reports(&log_dir)?;
-    let (mut failed, mut error) = (Vec::new(), None);
+    let mut reports = read_reports(&log_dir)?;
+    let (mut failed, mut error, mut junit_text) = (Vec::new(), None, None);
     if !run.success() {
         let junit = log_dir.join(ctest::JUNIT);
-        match fs::read_to_string(&junit)
-            .map_err(|e| e.to_string())
-            .and_then(|t| ctest::failed_tests(&t).map_err(|e| e.to_string()))
-        {
-            Ok(tests) if !tests.is_empty() || !reports.is_empty() => failed = tests,
-            Ok(_) => {
-                error = Some(format!(
-                    "CTest failed without a failed test: {}",
-                    failure(&run)
-                ))
-            }
+        match fs::read_to_string(&junit).map_err(|e| e.to_string()) {
+            Ok(text) => match ctest::failed_tests(&text).map_err(|e| e.to_string()) {
+                Ok(tests) if !tests.is_empty() || !reports.is_empty() => {
+                    failed = tests;
+                    junit_text = Some(text);
+                }
+                Ok(_) => {
+                    error = Some(format!(
+                        "CTest failed without a failed test: {}",
+                        failure(&run)
+                    ))
+                }
+                Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
+            },
             Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
         }
     }
@@ -140,7 +148,25 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         ]);
         ctest::executables(&String::from_utf8_lossy(&ctx.runner.run(&show)?.stdout))
     };
+    if let Some(junit) = &junit_text {
+        // GCC's libubsan writes to stderr (captured in JUnit <system-out>) rather than log_path.
+        let reported_exes: BTreeSet<String> = reports.iter().map(|(e, _)| e.clone()).collect();
+        for (test, out) in failed_outputs(junit) {
+            let exe = executables
+                .get(&test)
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(test);
+            if reported_exes.contains(&exe) {
+                continue;
+            }
+            for report in sanitizer_log::parse(&out) {
+                reports.push((exe.clone(), report));
+            }
+        }
+    }
     let mut output = classify(name, &reports, &failed, &executables, ctx.source, ctx.out);
+    output.compiler = detect_compiler(ctx.runner, &ctx.project.root, &build, &log_dir)?;
     let tool_error = |message| ToolError {
         tool: name.into(),
         path: String::new(),
@@ -162,6 +188,97 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
         }
     }
     Ok(output)
+}
+
+/// Identifies the compiler that built `build` (from `compile_commands.json`, falling back to the
+/// CMake compiler id in `build.log`).
+fn detect_compiler(
+    runner: &dyn Runner,
+    cwd: &Path,
+    build: &Path,
+    log_dir: &Path,
+) -> Result<Option<String>> {
+    let units = compdb::load(&build.join("compile_commands.json"))?;
+    if let Some(program) = units.iter().find_map(|u| u.args.first()) {
+        if let Some(c) = Compiler::probe(runner, cwd, program)? {
+            let name = match c.family {
+                Family::Gcc => "gcc",
+                Family::Clang => "clang",
+                Family::Unknown => c.program.as_str(),
+            };
+            let label = match c.version {
+                Some(v) => format!("{name} {v}"),
+                None => name.to_owned(),
+            };
+            return Ok(Some(label));
+        }
+    }
+    let log = fs::read(log_dir.join("build.log")).unwrap_or_default();
+    Ok(
+        coverage::compiler_id(&String::from_utf8_lossy(&log)).map(|id| {
+            if let Some(v) = id.strip_prefix("GNU ") {
+                format!("gcc {v}")
+            } else if let Some(v) = id.strip_prefix("Clang ") {
+                format!("clang {v}")
+            } else {
+                id
+            }
+        }),
+    )
+}
+
+/// `<system-out>` text for each failed `<testcase>` in CTest's JUnit XML.
+fn failed_outputs(junit: &str) -> Vec<(String, String)> {
+    let mut reader = Reader::from_str(junit);
+    let mut out = Vec::new();
+    let mut current: Option<String> = None;
+    let mut in_sysout = false;
+    let mut text = String::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.name().as_ref() == "testcase" => {
+                let attr = |n| {
+                    e.try_get_attribute(n).ok().flatten().and_then(|a| {
+                        a.normalized_value(XmlVersion::Implicit1_0)
+                            .ok()
+                            .map(|v| v.into_owned())
+                    })
+                };
+                current = attr("name").filter(|_| attr("status").as_deref() == Some("fail"));
+            }
+            Ok(Event::Start(e)) if e.name().as_ref() == "system-out" && current.is_some() => {
+                in_sysout = true;
+                text.clear();
+            }
+            Ok(Event::Text(e)) if in_sysout => text.push_str(e.as_ref()),
+            Ok(Event::GeneralRef(e)) if in_sysout => {
+                let s = match e.as_ref() {
+                    "lt" => "<",
+                    "gt" => ">",
+                    "amp" => "&",
+                    "quot" => "\"",
+                    "apos" => "'",
+                    _ => "",
+                };
+                text.push_str(s);
+            }
+            Ok(Event::End(e)) if e.name().as_ref() == "system-out" && in_sysout => {
+                in_sysout = false;
+                if let Some(name) = current.as_ref() {
+                    if !text.is_empty() {
+                        out.push((name.clone(), std::mem::take(&mut text)));
+                    }
+                }
+            }
+            Ok(Event::End(e)) if e.name().as_ref() == "testcase" => {
+                current = None;
+                in_sysout = false;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Deletes the reports, JUnit file and coverage profiles of an earlier run, so they do not count

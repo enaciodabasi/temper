@@ -81,11 +81,18 @@ fn ac1_ac2_ac3_ac5_buggy_project_fails_the_gate() {
         "asan-ubsan asan/heap-use-after-free use_after_free_test.cpp:7",
         "asan-ubsan ubsan/signed-integer-overflow helpers.cpp:4",
         "asan-ubsan test-failure CMakeLists.txt:0",
-        "tsan tsan/data-race helpers.cpp:8",
         "tsan test-failure CMakeLists.txt:0",
     ] {
         assert!(found.iter().any(|f| f == want), "{want} not in {found:#?}");
     }
+    // GCC (-O1) attributes the data race in bump() to line 7, Clang to line 8.
+    assert!(
+        found
+            .iter()
+            .any(|f| f == "tsan tsan/data-race helpers.cpp:7"
+                || f == "tsan tsan/data-race helpers.cpp:8"),
+        "tsan/data-race in helpers.cpp not in {found:#?}"
+    );
     // Tests with a sanitizer report are not also reported as plain test failures.
     assert_eq!(
         found.iter().filter(|f| f.contains("test-failure")).count(),
@@ -278,8 +285,7 @@ fn t13_ac3_clang_configured_via_cmake_args() {
     if !have_tools() {
         return;
     }
-    let clang_cfg =
-        "[project]\ncmake_args = [\"-DCMAKE_C_COMPILER=clang\", \"-DCMAKE_CXX_COMPILER=clang++\"]\n";
+    let clang_cfg = "[project]\ncmake_args = [\"-DCMAKE_C_COMPILER=clang\", \"-DCMAKE_CXX_COMPILER=clang++\"]\n";
 
     let clean = copy_project("clean");
     fs::write(clean.path().join("temper.toml"), clang_cfg).unwrap();

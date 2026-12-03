@@ -83,27 +83,21 @@ impl Profile {
         }
     }
 
-    /// The C and C++ compilers to force: clang first, GCC as the sanitizer fallback, and the
-    /// project's own choice for `static` and `bench`.
+    /// The C and C++ compilers to force: clang for coverage, and the project's own choice for
+    /// every other profile.
     fn compilers(self, probes: &Probes) -> Result<Option<[&'static str; 2]>> {
-        let found = |tools: [Tool; 2]| {
-            tools
-                .iter()
-                .all(|&t| matches!(probes.status(t), Status::Found(_)))
-        };
-        let clang = found([Tool::Clang, Tool::ClangXx]);
-        let gcc = found([Tool::Gcc, Tool::Gxx]);
-        match self {
-            Profile::Static | Profile::Bench => Ok(None),
-            Profile::Coverage if clang => Ok(Some(["clang", "clang++"])),
-            Profile::AsanUbsan | Profile::Tsan if clang => Ok(Some(["clang", "clang++"])),
-            Profile::AsanUbsan | Profile::Tsan if gcc => Ok(Some(["gcc", "g++"])),
-            Profile::Coverage => Err(Error::Environment(
+        if self != Profile::Coverage {
+            return Ok(None);
+        }
+        let clang = [Tool::Clang, Tool::ClangXx]
+            .iter()
+            .all(|&t| matches!(probes.status(t), Status::Found(_)));
+        if clang {
+            Ok(Some(["clang", "clang++"]))
+        } else {
+            Err(Error::Environment(
                 "the coverage profile needs clang and clang++. Install LLVM >= 17 or use the temper Docker image (docker/Dockerfile).".into(),
-            )),
-            Profile::AsanUbsan | Profile::Tsan => Err(Error::Environment(format!(
-                "the {self} profile needs clang/clang++ or gcc/g++. Install LLVM >= 17 or GCC >= 13, or use the temper Docker image (docker/Dockerfile)."
-            ))),
+            ))
         }
     }
 }

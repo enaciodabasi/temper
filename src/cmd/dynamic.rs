@@ -16,7 +16,7 @@ use crate::findings::{self, Finding, RawFinding, Scope, State};
 use crate::project::Project;
 use crate::report::{self, Report};
 use crate::sarif::{self, ToolInfo};
-use crate::toolchain::{Probes, Status, Tool};
+use crate::toolchain::{Probes, Tool};
 
 pub fn run(
     project: &Project,
@@ -61,7 +61,10 @@ pub fn run(
         }
         tools.push(ToolInfo {
             name: dynamic::build_profile(profile).name().into(),
-            version: output.skipped.unwrap_or_else(|| compiler(&probes, profile)),
+            version: output
+                .skipped
+                .or(output.compiler)
+                .unwrap_or_else(|| "unknown".to_owned()),
         });
     }
 
@@ -116,22 +119,6 @@ pub fn run(
             dir.join("report.md").display()
         )))
     }
-}
-
-/// The compiler the profile builds with: clang when found (always for coverage), else GCC.
-fn compiler(probes: &Probes, profile: DynamicProfile) -> String {
-    let version = |tool| match probes.status(tool) {
-        Status::Found(Some(v)) => Some(v.to_string()),
-        _ => None,
-    };
-    let clang = version(Tool::ClangXx).map(|v| format!("clang {v}"));
-    let gcc = || version(Tool::Gxx).map(|v| format!("gcc {v}"));
-    let found = if profile == DynamicProfile::Coverage {
-        clang
-    } else {
-        clang.or_else(gcc)
-    };
-    found.unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// A finding outside the source root keeps its absolute path, which `findings::normalize` would

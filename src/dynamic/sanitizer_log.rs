@@ -92,7 +92,9 @@ pub fn parse(text: &str) -> Vec<Report> {
             let kind = rest
                 .iter()
                 .find_map(|l| UBSAN_KIND.captures(l))
-                .map_or("undefined-behavior".to_owned(), |k| k[1].to_owned());
+                .map(|k| k[1].to_owned())
+                .or_else(|| ubsan_kind(&c[4]))
+                .unwrap_or_else(|| "undefined-behavior".to_owned());
             let number = |i: usize| c[i].parse().unwrap_or(0);
             let at = Frame {
                 path: c[1].into(),
@@ -119,6 +121,21 @@ pub fn parse(text: &str) -> Vec<Report> {
         reports.push(report);
     }
     reports
+}
+
+/// Derives a kebab-case UBSan rule kind from the message prefix before `:` when GCC's libubsan
+/// omits the `SUMMARY:` line (e.g. `signed integer overflow: ...` -> `signed-integer-overflow`).
+fn ubsan_kind(message: &str) -> Option<String> {
+    let prefix = message.split_once(':')?.0.trim();
+    if !prefix.is_empty()
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '-')
+    {
+        Some(prefix.to_ascii_lowercase().replace(' ', "-"))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +179,16 @@ mod tests {
                 "ubsan/signed-integer-overflow",
                 "signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'",
                 "/tmp/p/helpers.cpp:4:34".into()
+            )
+        );
+        let ubsan_gcc = fixture("ubsan-gcc.log");
+        assert_eq!(ubsan_gcc.len(), 1);
+        assert_eq!(
+            summary(&ubsan_gcc[0]),
+            (
+                "ubsan/signed-integer-overflow",
+                "signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'",
+                "/tmp/p/helpers.cpp:4:0".into()
             )
         );
         let tsan = fixture("tsan.log");
