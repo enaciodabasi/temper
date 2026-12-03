@@ -398,3 +398,52 @@ fn t15_ac3_missing_suppression_file_exits_2() {
     assert_eq!(out.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("missing.supp"), "{stderr}");
 }
+
+// T16 AC1 (R21, R22): when two CTest cases share one executable, a sanitizer report in one does
+// not mask a plain non-zero exit in the other.
+#[test]
+fn t16_ac1_shared_binary_does_not_mask_plain_failure() {
+    if !have_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.20)\n\
+         project(shared CXX)\n\
+         enable_testing()\n\
+         add_executable(shared_test main.cpp)\n\
+         add_test(NAME uaf_case COMMAND shared_test --uaf)\n\
+         add_test(NAME plain_case COMMAND shared_test --plain)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.cpp"),
+        "#include <cstring>\n\
+         int main(int argc, char** argv) {\n\
+             if (argc > 1 && std::strcmp(argv[1], \"--uaf\") == 0) {\n\
+                 int* p = new int[2]{1, 2};\n\
+                 delete[] p;\n\
+                 return p[0];\n\
+             }\n\
+             return 1;\n\
+         }\n",
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "asan-ubsan"]);
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+    let findings = report["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule_id"] == "asan/heap-use-after-free"),
+        "{findings:#?}"
+    );
+    assert!(
+        findings.iter().any(|f| f["rule_id"] == "test-failure"
+            && f["message"].as_str().unwrap().contains("plain_case")),
+        "expected plain_case test-failure not masked by uaf_case: {findings:#?}"
+    );
+}

@@ -282,3 +282,51 @@ fn t13_ac4_gcc_analyzer_and_cppcheck_without_clang_tidy() {
         "clang-tidy should not be invoked:\n{log}"
     );
 }
+
+// T16 AC2, AC3 (R3, R12): static.cppcheck_exclude skips units for cppcheck only (not clang-tidy),
+// and static.cppcheck_args forwards arguments verbatim to cppcheck.
+#[test]
+fn t16_ac2_ac3_cppcheck_exclude_and_args() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    fs::write(
+        root.join("temper.toml"),
+        "[static]\ncppcheck_exclude = [\"null.cpp\"]\ncppcheck_args = [\"--suppress=uninitvar\"]\n",
+    )
+    .unwrap();
+    let out = temper(
+        root,
+        &["static", "--tools", "clang-tidy,cppcheck"],
+        &root.join("summary.md"),
+    );
+    let report = report(root);
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+    let findings = report["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["tool"] == "clang-tidy" && f["path"] == "null.cpp"),
+        "clang-tidy should still analyze null.cpp: {findings:#?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["tool"] == "cppcheck" && f["path"] == "null.cpp"),
+        "cppcheck should skip null.cpp: {findings:#?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["tool"] == "cppcheck" && f["rule_id"] == "uninitvar"),
+        "cppcheck_args should suppress uninitvar: {findings:#?}"
+    );
+    let log = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l.contains("cppcheck ") && l.contains("--suppress=uninitvar")),
+        "expected --suppress=uninitvar in commands.log:\n{log}"
+    );
+}
