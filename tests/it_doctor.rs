@@ -269,3 +269,31 @@ fn ac3_r9_dynamic_needs_a_sanitizer_compiler() {
     assert_eq!(out.status.code(), Some(3));
     assert!(text(&out.stderr).contains("clang++ or g++ not found (needed by: dynamic)"));
 }
+
+#[test]
+fn compiler_launcher_preflight_checks_explicit_tool() {
+    let env = Env::new(&[], &[]);
+    fs::write(
+        env.root().join("temper.toml"),
+        "[project]\ncompiler_launcher = \"ccache\"\n",
+    )
+    .unwrap();
+    let out = env.temper(&["doctor"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        text(&out.stderr).contains("ccache not found"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(env.temper(&["static"]).status.code(), Some(3));
+
+    fake(env.bin.path(), "ccache", "ccache version 4.9.1\n");
+    assert_eq!(env.temper(&["doctor"]).status.code(), Some(0));
+    assert_eq!(env.temper(&["static"]).status.code(), Some(0));
+    let log = fs::read_to_string(env.root().join(".temper/out/commands.log")).unwrap();
+    assert!(
+        log.contains("-DCMAKE_C_COMPILER_LAUNCHER=ccache")
+            && log.contains("-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"),
+        "{log}"
+    );
+}

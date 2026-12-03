@@ -122,6 +122,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             }
             let tools = pick(tools, &config.static_.tools);
             let mut needs = toolchain::static_needs(tools);
+            needs.extend(toolchain::launcher_need(&config.project));
             if changed_since.is_some() {
                 needs.push(toolchain::Need::One(toolchain::Tool::Git));
             }
@@ -137,7 +138,8 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
         }
         Command::Dynamic { profiles } => {
             let profiles = pick(profiles, &config.dynamic.profiles);
-            let needs = toolchain::dynamic_needs(profiles);
+            let mut needs = toolchain::dynamic_needs(profiles);
+            needs.extend(toolchain::launcher_need(&config.project));
             let probes = toolchain::require(&runner, &project.root, "dynamic", &needs)?;
             cmd::dynamic::run(&project, &config, &probes, &out, &runner, profiles, jobs)
         }
@@ -145,8 +147,9 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             if base.is_none() && head.is_some() {
                 return Err(Error::Usage("--head requires --base".into()));
             }
-            let probes =
-                toolchain::require(&runner, &project.root, "bench", &toolchain::bench_needs())?;
+            let mut needs = toolchain::bench_needs();
+            needs.extend(toolchain::launcher_need(&config.project));
+            let probes = toolchain::require(&runner, &project.root, "bench", &needs)?;
             let opts = cmd::bench::Options {
                 base: base.as_deref(),
                 head: head.as_deref(),

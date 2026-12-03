@@ -2,6 +2,7 @@
 //! (`gcov --json-format --stdout`), summarized per project file (R24, R32).
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,8 @@ pub struct Coverage {
     pub lines: Counts,
     pub functions: Counts,
     pub files: Vec<FileCoverage>,
+    /// Scoped LCOV tracefile (`lcov.info`) with project-relative `SF:` paths.
+    pub lcov: Option<String>,
 }
 
 impl Coverage {
@@ -162,9 +165,61 @@ pub fn collect(
     if !run.success() {
         return Ok(Err(format!("llvm-cov export failed: {}", failure(&run))));
     }
-    Ok(serde_json::from_slice(&run.stdout)
-        .map(|v| parse(&v, scope))
-        .map_err(|e| format!("unreadable llvm-cov output: {e}")))
+    let mut coverage = match serde_json::from_slice(&run.stdout) {
+        Ok(v) => parse(&v, scope),
+        Err(e) => return Ok(Err(format!("unreadable llvm-cov output: {e}"))),
+    };
+    let mut lcov_cmd = Cmd::new("llvm-cov", profiles)
+        .args(["export", "-format=lcov"])
+        .arg(format!("-instr-profile={}", merged.display()))
+        .arg(binaries[0].to_string_lossy());
+    lcov_cmd = lcov_cmd.args(
+        binaries[1..]
+            .iter()
+            .map(|b| format!("-object={}", b.display())),
+    );
+    let lcov_run = runner.run(&lcov_cmd)?;
+    if !lcov_run.success() {
+        return Ok(Err(format!(
+            "llvm-cov export -format=lcov failed: {}",
+            failure(&lcov_run)
+        )));
+    }
+    coverage.lcov = Some(filter_lcov(
+        &String::from_utf8_lossy(&lcov_run.stdout),
+        scope,
+    ));
+    Ok(Ok(coverage))
+}
+
+/// Filters an LCOV tracefile to files inside `scope`, rewriting `SF:` to project-relative paths
+/// and sorting records deterministically by path.
+pub fn filter_lcov(raw: &str, scope: &Scope) -> String {
+    let mut records: Vec<(String, String)> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in raw.lines() {
+        current.push(line);
+        if line == "end_of_record" {
+            if let Some(rel) = current
+                .iter()
+                .find_map(|l| l.strip_prefix("SF:"))
+                .and_then(|p| scope.relative(Path::new(p)))
+            {
+                let mut block = String::new();
+                for l in &current {
+                    if l.starts_with("SF:") {
+                        let _ = writeln!(block, "SF:{rel}");
+                    } else {
+                        let _ = writeln!(block, "{l}");
+                    }
+                }
+                records.push((rel, block));
+            }
+            current.clear();
+        }
+    }
+    records.sort_by(|a, b| a.0.cmp(&b.0));
+    records.into_iter().map(|(_, block)| block).collect()
 }
 
 /// Parses `gcov --json-format --stdout` NDJSON (one JSON document per `.gcno` file), merging
@@ -207,6 +262,7 @@ pub fn parse_gcov(ndjson: &str, scope: &Scope) -> std::result::Result<Coverage, 
         }
     }
     let mut coverage = Coverage::default();
+    let mut lcov = String::new();
     for (path, (lines_map, funcs_map)) in merged {
         let lines = Counts {
             covered: lines_map.values().filter(|&&c| c > 0).count() as u64,
@@ -216,6 +272,21 @@ pub fn parse_gcov(ndjson: &str, scope: &Scope) -> std::result::Result<Coverage, 
             covered: funcs_map.values().filter(|&&c| c > 0).count() as u64,
             count: funcs_map.len() as u64,
         };
+        let _ = writeln!(lcov, "SF:{path}");
+        for (name, start) in funcs_map.keys() {
+            let _ = writeln!(lcov, "FN:{start},{name}");
+        }
+        for ((name, _), count) in &funcs_map {
+            let _ = writeln!(lcov, "FNDA:{count},{name}");
+        }
+        let _ = writeln!(lcov, "FNF:{}", functions.count);
+        let _ = writeln!(lcov, "FNH:{}", functions.covered);
+        for (line, count) in &lines_map {
+            let _ = writeln!(lcov, "DA:{line},{count}");
+        }
+        let _ = writeln!(lcov, "LF:{}", lines.count);
+        let _ = writeln!(lcov, "LH:{}", lines.covered);
+        let _ = writeln!(lcov, "end_of_record");
         coverage.lines.add(lines);
         coverage.functions.add(functions);
         coverage.files.push(FileCoverage {
@@ -224,6 +295,7 @@ pub fn parse_gcov(ndjson: &str, scope: &Scope) -> std::result::Result<Coverage, 
             functions,
         });
     }
+    coverage.lcov = Some(lcov);
     Ok(coverage)
 }
 
@@ -355,7 +427,23 @@ mod tests {
                 ..Output::default()
             })
         };
-        let runner = FakeRunner::new([ok(""), ok(&fixture().to_string())]);
+        let sample_lcov = "\
+SF:/tmp/p/clean.cpp
+FN:1,_Z3addii
+FNDA:1,_Z3addii
+FNF:1
+FNH:1
+DA:1,1
+LF:1
+LH:1
+end_of_record
+SF:/usr/include/stdio.h
+DA:10,1
+LF:1
+LH:1
+end_of_record
+";
+        let runner = FakeRunner::new([ok(""), ok(&fixture().to_string()), ok(sample_lcov)]);
         let binaries = [PathBuf::from("/b/a_test"), PathBuf::from("/b/b_test")];
         let scope = Scope::new(Path::new("/tmp/p"), &[], &[]).unwrap();
         let coverage = collect(&runner, &profiles, &binaries, &scope)
@@ -368,6 +456,9 @@ mod tests {
                 count: 11
             }
         );
+        let lcov = coverage.lcov.as_deref().unwrap();
+        assert!(lcov.contains("SF:clean.cpp\n"), "{lcov}");
+        assert!(!lcov.contains("/usr/include/stdio.h"), "{lcov}");
         let calls = runner.calls();
         let merged = dir.path().join("merged.profdata").display().to_string();
         assert_eq!(
@@ -385,6 +476,16 @@ mod tests {
             [
                 "export".to_owned(),
                 "-summary-only".into(),
+                format!("-instr-profile={merged}"),
+                "/b/a_test".into(),
+                "-object=/b/b_test".into()
+            ]
+        );
+        assert_eq!(
+            calls[2].args,
+            [
+                "export".to_owned(),
+                "-format=lcov".into(),
                 format!("-instr-profile={merged}"),
                 "/b/a_test".into(),
                 "-object=/b/b_test".into()
@@ -429,6 +530,11 @@ mod tests {
                 }
             )
         );
+        let lcov = cov.lcov.as_deref().unwrap();
+        assert!(lcov.contains("SF:a.cpp\n"), "{lcov}");
+        assert!(lcov.contains("SF:b.cpp\n"), "{lcov}");
+        assert!(lcov.contains("SF:shared.hpp\n"), "{lcov}");
+        assert!(lcov.contains("LF:4\nLH:3\nend_of_record\n"), "{lcov}");
         // Overlapping line/function in shared.hpp across two TUs: max-merged without double-counting.
         let overlap = concat!(
             r#"{"current_working_directory":"/tmp/p","files":[{"file":"/tmp/p/shared.hpp","functions":[{"name":"_Z3dbli","start_line":1,"execution_count":0}],"lines":[{"line_number":1,"count":0}]}]}"#,
@@ -489,6 +595,49 @@ mod tests {
                 "--stdout".into(),
                 build.join("a.gcno").display().to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn filter_lcov_scopes_rewrites_sf_and_sorts() {
+        let raw = "\
+SF:/tmp/p/z.cpp
+DA:1,1
+LF:1
+LH:1
+end_of_record
+SF:/tmp/p/excluded.cpp
+DA:1,0
+LF:1
+LH:0
+end_of_record
+SF:/usr/include/c++/vector
+DA:5,1
+LF:1
+LH:1
+end_of_record
+SF:/tmp/p/a.cpp
+DA:2,3
+LF:1
+LH:1
+end_of_record
+";
+        let scope = Scope::new(Path::new("/tmp/p"), &[], &["excluded.cpp".into()]).unwrap();
+        let filtered = filter_lcov(raw, &scope);
+        assert_eq!(
+            filtered,
+            "\
+SF:a.cpp
+DA:2,3
+LF:1
+LH:1
+end_of_record
+SF:z.cpp
+DA:1,1
+LF:1
+LH:1
+end_of_record
+"
         );
     }
 }

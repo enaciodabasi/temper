@@ -242,6 +242,13 @@ fn t9_ac1_ac3_coverage_is_reported_and_gated() {
         md.contains("## Coverage") && md.contains("extra.cpp"),
         "{md}"
     );
+    let lcov = fs::read_to_string(root.join(".temper/out/dynamic/lcov.info")).unwrap();
+    assert!(
+        lcov.contains("SF:clean.cpp\n")
+            && lcov.contains("SF:extra.cpp\n")
+            && lcov.contains("end_of_record\n"),
+        "{lcov}"
+    );
 
     fs::write(
         root.join("temper.toml"),
@@ -281,6 +288,14 @@ fn t14_ac4_clang_coverage_via_cmake_args() {
     assert_eq!(coverage["lines"]["covered"], 5, "{coverage:#}");
     assert_eq!(coverage["lines"]["count"], 11, "{coverage:#}");
     assert_eq!(coverage["functions"]["covered"], 2, "{coverage:#}");
+    let lcov = fs::read_to_string(root.join(".temper/out/dynamic/lcov.info")).unwrap();
+    assert!(
+        lcov.contains("SF:clean.cpp\n")
+            && lcov.contains("SF:extra.cpp\n")
+            && lcov.contains("end_of_record\n")
+            && !lcov.contains("/usr/include/"),
+        "{lcov}"
+    );
 
     fs::write(
         root.join("temper.toml"),

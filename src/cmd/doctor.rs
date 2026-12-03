@@ -41,7 +41,7 @@ pub fn run(
             Status::Found(None) => "found, version unknown".to_owned(),
             Status::Missing => "missing".to_owned(),
         };
-        let optional = if tool == Tool::Taskset {
+        let optional = if matches!(tool, Tool::Taskset | Tool::Ccache | Tool::Sccache) {
             " (optional)"
         } else {
             ""
@@ -49,13 +49,21 @@ pub fn run(
         println!("  {:<14} {state}{optional}", tool.program());
     }
 
+    let launcher = toolchain::launcher_need(&config.project);
+    let with_launcher = |mut needs: Vec<Need>| {
+        needs.extend(launcher);
+        needs
+    };
     let subcommands = [
-        ("static", toolchain::static_needs(&config.static_.tools)),
+        (
+            "static",
+            with_launcher(toolchain::static_needs(&config.static_.tools)),
+        ),
         (
             "dynamic",
-            toolchain::dynamic_needs(&config.dynamic.profiles),
+            with_launcher(toolchain::dynamic_needs(&config.dynamic.profiles)),
         ),
-        ("bench", toolchain::bench_needs()),
+        ("bench", with_launcher(toolchain::bench_needs())),
     ];
     // Each unmet need, with every subcommand that has it, in first-seen order.
     let mut unmet: Vec<(Need, Vec<&str>)> = Vec::new();

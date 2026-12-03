@@ -101,8 +101,8 @@ temper static --update-baseline
 
 Builds and runs CTest for each selected profile (`asan-ubsan`, `tsan`, `coverage`), parses
 sanitizer reports and JUnit XML, computes GCC (`gcov`) or LLVM (`llvm-cov`) line/function coverage,
-and writes
-`<out>/dynamic/findings.sarif`, `<out>/dynamic/report.json`, and `<out>/dynamic/report.md`.
+and writes `<out>/dynamic/findings.sarif`, `<out>/dynamic/report.json`, `<out>/dynamic/report.md`,
+and `<out>/dynamic/lcov.info` (when `coverage` runs).
 
 ```sh
 temper dynamic --profiles asan-ubsan,tsan,coverage
@@ -136,6 +136,7 @@ invalid values exit with code `2` and cite `temper.toml:LINE`.
 # toolchain_file = ""       # CMake toolchain file (e.g. vcpkg.cmake)
 cmake_args = []             # extra arguments passed to cmake configure
 # generator = "Ninja"       # defaults to Ninja when available
+compiler_launcher = "auto"  # "auto" | "ccache" | "sccache" | "none"
 
 [static]
 tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer"

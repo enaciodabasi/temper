@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::config::{DynamicProfile, ProjectConfig, StaticTool};
+use crate::config::{CompilerLauncher, DynamicProfile, ProjectConfig, StaticTool};
 use crate::error::{Error, Result};
 use crate::exec::{Cmd, Runner};
 
@@ -59,11 +59,13 @@ pub enum Tool {
     LlvmCov,
     Git,
     Taskset,
+    Ccache,
+    Sccache,
 }
 
 /// Each tool with its program name and what to install to get it, in report order.
 #[rustfmt::skip]
-const TOOLS: [(Tool, &str, &str); 14] = [
+const TOOLS: [(Tool, &str, &str); 16] = [
     (Tool::Cmake, "cmake", "CMake >= 3.20"),
     (Tool::Ctest, "ctest", "CMake >= 3.20"),
     (Tool::Ninja, "ninja", "Ninja"),
@@ -78,6 +80,8 @@ const TOOLS: [(Tool, &str, &str); 14] = [
     (Tool::LlvmCov, "llvm-cov", "LLVM >= 17"),
     (Tool::Git, "git", "git"),
     (Tool::Taskset, "taskset", "util-linux"),
+    (Tool::Ccache, "ccache", "ccache"),
+    (Tool::Sccache, "sccache", "sccache"),
 ];
 
 impl Tool {
@@ -274,6 +278,33 @@ pub fn generator(cfg: &ProjectConfig, probes: &Probes) -> Option<String> {
     }
 }
 
+/// Required compiler launcher tool when explicitly requested in `temper.toml`.
+pub fn launcher_need(cfg: &ProjectConfig) -> Option<Need> {
+    match cfg.compiler_launcher {
+        CompilerLauncher::Ccache => Some(Need::One(Tool::Ccache)),
+        CompilerLauncher::Sccache => Some(Need::One(Tool::Sccache)),
+        CompilerLauncher::Auto | CompilerLauncher::None => None,
+    }
+}
+
+/// Compiler launcher program to pass to CMake (`CMAKE_{C,CXX}_COMPILER_LAUNCHER`).
+pub fn compiler_launcher(cfg: &ProjectConfig, probes: &Probes) -> Option<&'static str> {
+    match cfg.compiler_launcher {
+        CompilerLauncher::None => None,
+        CompilerLauncher::Ccache => probes.found(Tool::Ccache).then_some("ccache"),
+        CompilerLauncher::Sccache => probes.found(Tool::Sccache).then_some("sccache"),
+        CompilerLauncher::Auto => {
+            if probes.found(Tool::Ccache) {
+                Some("ccache")
+            } else if probes.found(Tool::Sccache) {
+                Some("sccache")
+            } else {
+                None
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Gcc,
@@ -378,5 +409,52 @@ mod tests {
                 .unwrap();
             assert_eq!((cc.family, cc.lacks_cxx23()), (family, old), "{text}");
         }
+    }
+
+    #[test]
+    fn compiler_launcher_selection() {
+        let probes_with = |found: &[Tool]| {
+            let mut map = BTreeMap::new();
+            for &t in found {
+                map.insert(t, Status::Found(None));
+            }
+            Probes(map)
+        };
+        let cfg = |launcher| ProjectConfig {
+            compiler_launcher: launcher,
+            ..ProjectConfig::default()
+        };
+
+        let both = probes_with(&[Tool::Ccache, Tool::Sccache]);
+        let sccache_only = probes_with(&[Tool::Sccache]);
+        let empty = probes_with(&[]);
+
+        assert_eq!(
+            compiler_launcher(&cfg(CompilerLauncher::Auto), &both),
+            Some("ccache")
+        );
+        assert_eq!(
+            compiler_launcher(&cfg(CompilerLauncher::Auto), &sccache_only),
+            Some("sccache")
+        );
+        assert_eq!(
+            compiler_launcher(&cfg(CompilerLauncher::Auto), &empty),
+            None
+        );
+        assert_eq!(compiler_launcher(&cfg(CompilerLauncher::None), &both), None);
+        assert_eq!(
+            compiler_launcher(&cfg(CompilerLauncher::Sccache), &both),
+            Some("sccache")
+        );
+        assert_eq!(launcher_need(&cfg(CompilerLauncher::Auto)), None);
+        assert_eq!(launcher_need(&cfg(CompilerLauncher::None)), None);
+        assert_eq!(
+            launcher_need(&cfg(CompilerLauncher::Ccache)),
+            Some(Need::One(Tool::Ccache))
+        );
+        assert_eq!(
+            launcher_need(&cfg(CompilerLauncher::Sccache)),
+            Some(Need::One(Tool::Sccache))
+        );
     }
 }
