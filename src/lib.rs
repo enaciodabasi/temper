@@ -19,6 +19,7 @@ pub mod exec;
 pub mod findings;
 pub mod output;
 pub mod project;
+pub mod remote;
 pub mod report;
 pub mod sarif;
 pub mod toolchain;
@@ -54,7 +55,11 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Report the project, compilers and tools.
-    Doctor,
+    Doctor {
+        /// Also probe one or more named [remotes.<NAME>] SSH boards (comma-separated).
+        #[arg(long, value_delimiter = ',', value_name = "NAME")]
+        remote: Vec<String>,
+    },
     /// Run static analyzers and gate on new findings.
     Static {
         #[arg(long, value_delimiter = ',')]
@@ -74,6 +79,9 @@ pub enum Command {
     Dynamic {
         #[arg(long, value_delimiter = ',')]
         profiles: Vec<DynamicProfile>,
+        /// Cross-compile locally and execute tests on a named [remotes.<NAME>] SSH board.
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
     },
     /// Run benchmarks, optionally comparing against a base revision.
     Bench {
@@ -83,6 +91,9 @@ pub enum Command {
         head: Option<String>,
         #[arg(long, value_name = "REGEX")]
         filter: Option<String>,
+        /// Run on one or more targets (comma-separated [remotes.<NAME>] entries and/or `local`).
+        #[arg(long, value_delimiter = ',', value_name = "NAME")]
+        remote: Vec<String>,
     },
 }
 
@@ -111,7 +122,10 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
         .map_or(1, NonZeroUsize::get);
 
     match &cli.command {
-        Command::Doctor => cmd::doctor::run(&project, &config, &out, &runner),
+        Command::Doctor { remote } => {
+            let remotes = resolve_doctor_remotes(&config, remote)?;
+            cmd::doctor::run(&project, &config, &out, &runner, &remotes)
+        }
         Command::Static {
             tools,
             update_baseline,
@@ -141,17 +155,29 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             };
             cmd::r#static::run(&project, &config, &probes, &out, &runner, &opts)
         }
-        Command::Dynamic { profiles } => {
+        Command::Dynamic { profiles, remote } => {
+            let remote_ref = match remote.as_deref() {
+                Some(name) => Some((name, config.remote(name)?)),
+                None => None,
+            };
             let profiles = pick(profiles, &config.dynamic.profiles);
             let mut needs = toolchain::dynamic_needs(profiles);
             needs.extend(toolchain::launcher_need(&config.project));
             let probes = toolchain::require(&runner, &project.root, "dynamic", &needs)?;
-            cmd::dynamic::run(&project, &config, &probes, &out, &runner, profiles, jobs)
+            cmd::dynamic::run(
+                &project, &config, &probes, &out, &runner, profiles, remote_ref, jobs,
+            )
         }
-        Command::Bench { base, head, filter } => {
+        Command::Bench {
+            base,
+            head,
+            filter,
+            remote,
+        } => {
             if base.is_none() && head.is_some() {
                 return Err(Error::Usage("--head requires --base".into()));
             }
+            let targets = resolve_bench_targets(&config, remote)?;
             let mut needs = toolchain::bench_needs();
             needs.extend(toolchain::launcher_need(&config.project));
             let probes = toolchain::require(&runner, &project.root, "bench", &needs)?;
@@ -159,6 +185,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 base: base.as_deref(),
                 head: head.as_deref(),
                 filter: filter.as_deref(),
+                targets: &targets,
                 jobs,
             };
             cmd::bench::run(&project, &config, &probes, &out, &runner, &opts)
@@ -169,4 +196,46 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
 /// The command-line selection when given, else the configured one.
 fn pick<'a, T>(cli: &'a [T], config: &'a [T]) -> &'a [T] {
     if cli.is_empty() { config } else { cli }
+}
+
+fn resolve_doctor_remotes<'a>(
+    config: &'a config::Config,
+    names: &'a [String],
+) -> Result<Vec<(&'a str, &'a config::RemoteConfig)>> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for name in names {
+        if name == "local" || seen.contains(&name.as_str()) {
+            continue;
+        }
+        seen.push(name.as_str());
+        out.push((name.as_str(), config.remote(name)?));
+    }
+    Ok(out)
+}
+
+fn resolve_bench_targets<'a>(
+    config: &'a config::Config,
+    names: &'a [String],
+) -> Result<Vec<cmd::bench::TargetSpec<'a>>> {
+    if names.is_empty() {
+        return Ok(vec![cmd::bench::TargetSpec::Local]);
+    }
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for name in names {
+        if seen.contains(&name.as_str()) {
+            continue;
+        }
+        seen.push(name.as_str());
+        if name == "local" {
+            out.push(cmd::bench::TargetSpec::Local);
+        } else {
+            out.push(cmd::bench::TargetSpec::Remote(
+                name.as_str(),
+                config.remote(name)?,
+            ));
+        }
+    }
+    Ok(out)
 }

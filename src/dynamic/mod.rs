@@ -3,6 +3,7 @@
 
 pub mod coverage;
 pub mod ctest;
+pub mod remote;
 pub mod sanitizer_log;
 pub mod valgrind;
 
@@ -14,26 +15,38 @@ use ctest::FailedTest;
 use sanitizer_log::{Frame, Report};
 
 use crate::analyzers::failure;
+use crate::bench::discover;
 use crate::build::{self, Profile};
 use crate::compdb;
-use crate::config::{Config, DynamicProfile, Level};
+use crate::config::{Config, DynamicProfile, Level, ProjectConfig, RemoteConfig};
 use crate::error::{Error, Result};
 use crate::exec::{Cmd, Runner};
 use crate::findings::{RawFinding, Scope, ToolError};
 use crate::project::Project;
+use crate::remote::SshSession;
 use crate::toolchain::{Compiler, Family, Probes, Status, Tool};
 
 /// What every profile run gets.
 pub struct Ctx<'a> {
     pub runner: &'a dyn Runner,
     pub project: &'a Project,
+    pub project_cfg: &'a ProjectConfig,
     pub config: &'a Config,
     pub probes: &'a Probes,
     /// Canonical source root.
     pub source: &'a Path,
-    /// Canonical output directory.
+    /// Canonical output directory (for reports and scope exclusion).
     pub out: &'a Path,
+    /// Build/log root (`out` locally, or `out/remotes/<name>` for remote runs).
+    pub build_out: &'a Path,
     pub jobs: usize,
+}
+
+/// Active SSH board target for remote dynamic execution.
+pub struct RemoteTarget<'a, 'b> {
+    pub name: &'a str,
+    pub config: &'a RemoteConfig,
+    pub session: &'b mut SshSession<'a>,
 }
 
 /// What one profile run found.
@@ -63,17 +76,21 @@ pub fn build_profile(profile: DynamicProfile) -> Profile {
 }
 
 /// Builds `profile`, runs its tests, and collects its findings (R20). No tests is exit 3 (R23).
-pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
+pub fn run(
+    ctx: &Ctx,
+    profile: DynamicProfile,
+    remote: Option<&mut RemoteTarget<'_, '_>>,
+) -> Result<Output> {
     let build_ctx = build::Ctx {
         runner: ctx.runner,
         project: ctx.project,
-        config: &ctx.config.project,
+        config: ctx.project_cfg,
         probes: ctx.probes,
-        out: ctx.out,
+        out: ctx.build_out,
         jobs: ctx.jobs,
     };
     let name = build_profile(profile).name();
-    let log_dir = ctx.out.join("logs").join(name);
+    let log_dir = ctx.build_out.join("logs").join(name);
     let with_coverage = profile == DynamicProfile::Coverage;
     let suppressions = ctest::resolve_suppressions(&ctx.project.root, &ctx.config.dynamic)?;
     let valgrind_supp = if profile == DynamicProfile::Valgrind {
@@ -81,6 +98,9 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     } else {
         None
     };
+    if remote.is_some() {
+        discover::write_query(&ctx.build_out.join("build").join(name))?;
+    }
     let build = build::prepare(&build_ctx, build_profile(profile))?;
     let detected = detect_compiler(ctx.runner, &ctx.project.root, &build, &log_dir)?;
     let family = detected.as_ref().map(|(f, _)| *f);
@@ -97,7 +117,7 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
             return Ok(Output::default());
         }
     }
-    if profile == DynamicProfile::Valgrind {
+    if profile == DynamicProfile::Valgrind && remote.is_none() {
         let mut output = valgrind::run(
             ctx.runner,
             &build,
@@ -127,57 +147,89 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     }
 
     let profiles = log_dir.join("profraw");
-    let mut cmd = ctest::command(
-        &build,
-        &log_dir,
-        &ctx.config.dynamic,
-        &suppressions,
-        ctx.jobs,
-        !with_coverage,
-    );
-    if with_coverage && family == Some(Family::Clang) {
-        fs::create_dir_all(&profiles).map_err(|e| Error::io(&profiles, e))?;
-        cmd = cmd.env(
-            "LLVM_PROFILE_FILE",
-            profiles.join("%p-%m.profraw").to_string_lossy(),
-        );
-    }
-    let run = ctx.runner.run(&cmd)?;
-    let text = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
-    if !run.success() && ctest::no_tests(&text) {
-        return Err(Error::Environment(format!(
-            "CTest found no tests in {} for the {name} profile; temper dynamic needs tests added with add_test()",
-            build.display()
-        )));
-    }
-
-    let mut reports = read_reports(&log_dir)?;
-    let (mut failed, mut error) = (Vec::new(), None);
-    if !run.success() {
-        let junit = log_dir.join(ctest::JUNIT);
-        match fs::read_to_string(&junit)
-            .map_err(|e| e.to_string())
-            .and_then(|text| ctest::failed_tests(&text).map_err(|e| e.to_string()))
-        {
-            Ok(tests) if !tests.is_empty() || !reports.is_empty() => failed = tests,
-            Ok(_) => {
-                error = Some(format!(
-                    "CTest failed without a failed test: {}",
-                    failure(&run)
-                ))
-            }
-            Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
-        }
-    }
-    let executables = if failed.is_empty() && !with_coverage {
-        BTreeMap::new()
+    let (mut reports, failed, executables, error) = if let Some(rt) = remote {
+        let Some(outcome) = remote::run_profile(
+            ctx.runner,
+            rt.session,
+            rt.name,
+            rt.config,
+            &ctx.project.root,
+            &build,
+            &log_dir,
+            profile,
+            family,
+            &ctx.config.dynamic,
+            &suppressions,
+            valgrind_supp.as_deref(),
+        )?
+        else {
+            return Ok(Output {
+                compiler: detected.map(|(_, label)| label),
+                ..Output::default()
+            });
+        };
+        let reps = if profile == DynamicProfile::Valgrind {
+            outcome.xml_reports
+        } else {
+            let mut reps = read_reports(&log_dir)?;
+            reps.extend(outcome.xml_reports);
+            reps
+        };
+        (reps, outcome.failed, outcome.executables, None)
     } else {
-        let show = Cmd::new("ctest", &log_dir).args([
-            "--test-dir".into(),
-            build.to_string_lossy().into_owned(),
-            "--show-only=json-v1".into(),
-        ]);
-        ctest::executables(&String::from_utf8_lossy(&ctx.runner.run(&show)?.stdout))
+        let mut cmd = ctest::command(
+            &build,
+            &log_dir,
+            &ctx.config.dynamic,
+            &suppressions,
+            ctx.jobs,
+            !with_coverage,
+        );
+        if with_coverage && family == Some(Family::Clang) {
+            fs::create_dir_all(&profiles).map_err(|e| Error::io(&profiles, e))?;
+            cmd = cmd.env(
+                "LLVM_PROFILE_FILE",
+                profiles.join("%p-%m.profraw").to_string_lossy(),
+            );
+        }
+        let run = ctx.runner.run(&cmd)?;
+        let text = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
+        if !run.success() && ctest::no_tests(&text) {
+            return Err(Error::Environment(format!(
+                "CTest found no tests in {} for the {name} profile; temper dynamic needs tests added with add_test()",
+                build.display()
+            )));
+        }
+
+        let reports = read_reports(&log_dir)?;
+        let (mut failed, mut error) = (Vec::new(), None);
+        if !run.success() {
+            let junit = log_dir.join(ctest::JUNIT);
+            match fs::read_to_string(&junit)
+                .map_err(|e| e.to_string())
+                .and_then(|text| ctest::failed_tests(&text).map_err(|e| e.to_string()))
+            {
+                Ok(tests) if !tests.is_empty() || !reports.is_empty() => failed = tests,
+                Ok(_) => {
+                    error = Some(format!(
+                        "CTest failed without a failed test: {}",
+                        failure(&run)
+                    ))
+                }
+                Err(e) => error = Some(format!("{}: {e}; {}", junit.display(), failure(&run))),
+            }
+        }
+        let executables = if failed.is_empty() && !with_coverage {
+            BTreeMap::new()
+        } else {
+            let show = Cmd::new("ctest", &log_dir).args([
+                "--test-dir".into(),
+                build.to_string_lossy().into_owned(),
+                "--show-only=json-v1".into(),
+            ]);
+            ctest::executables(&String::from_utf8_lossy(&ctx.runner.run(&show)?.stdout))
+        };
+        (reports, failed, executables, error)
     };
     // GCC's libubsan writes to stderr (captured in JUnit <system-out>) rather than log_path.
     let reported_exes: BTreeSet<String> = reports.iter().map(|(e, _)| e.clone()).collect();
@@ -543,13 +595,15 @@ mod tests {
         let ctx = Ctx {
             runner: &runner,
             project: &project,
+            project_cfg: &config.project,
             config: &config,
             probes: &probes,
             source: &src,
             out: &out,
+            build_out: &out,
             jobs: 1,
         };
-        let res = run(&ctx, DynamicProfile::Coverage).unwrap();
+        let res = run(&ctx, DynamicProfile::Coverage, None).unwrap();
         assert_eq!(
             res.skipped.as_deref(),
             Some("skipped: needs GCC or Clang, project compiler is IntelLLVM 2025.0")

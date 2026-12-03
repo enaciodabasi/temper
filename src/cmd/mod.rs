@@ -5,6 +5,7 @@ pub mod doctor;
 pub mod dynamic;
 pub mod r#static;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -29,10 +30,38 @@ pub(crate) fn write_findings_report(
     tool_errors: &[ToolError],
     coverage: Option<&Coverage>,
 ) -> Result<()> {
+    write_findings_report_with_env(
+        command,
+        out,
+        source,
+        verdict,
+        tools,
+        findings,
+        tool_errors,
+        coverage,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_findings_report_with_env(
+    command: &'static str,
+    out: &Path,
+    source: &Path,
+    verdict: Verdict,
+    tools: &[ToolInfo],
+    findings: &[Finding],
+    tool_errors: &[ToolError],
+    coverage: Option<&Coverage>,
+    extra_env: Option<&BTreeMap<String, String>>,
+) -> Result<()> {
     let dir = out.join(command);
     fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     sarif::write(&dir.join("findings.sarif"), tools, findings, source)?;
-    let environment = report::base_environment();
+    let mut environment = report::base_environment();
+    if let Some(extra) = extra_env {
+        environment.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     let report = Report {
         command,
         verdict,
@@ -44,6 +73,7 @@ pub(crate) fn write_findings_report(
         coverage,
         benchmarks: None,
         comparison: None,
+        matrix: None,
     };
     report.write(out, report::step_summary().as_deref())
 }

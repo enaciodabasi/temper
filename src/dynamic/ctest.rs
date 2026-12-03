@@ -83,6 +83,35 @@ pub fn resolve_suppressions(
     Ok(resolved)
 }
 
+/// Builds the sanitizer environment variables (`ASAN_OPTIONS`, `UBSAN_OPTIONS`, `TSAN_OPTIONS`,
+/// `MSAN_OPTIONS`, `LSAN_OPTIONS`) targeting `log_dir` with optional suppression paths.
+pub fn sanitizer_env(
+    log_dir: &str,
+    suppressions: &BTreeMap<&'static str, String>,
+) -> Vec<(String, String)> {
+    let dir = log_dir.trim_end_matches('/');
+    let mut vars = Vec::new();
+    for (var, options) in OPTIONS {
+        let name = var.split('_').next().unwrap_or_default().to_lowercase();
+        let mut ours = format!("{options}:log_path={dir}/{name}");
+        if let Some(supp) = suppressions.get(var) {
+            ours.push_str(&format!(":suppressions={supp}"));
+        }
+        vars.push((
+            var.to_owned(),
+            merge_options(std::env::var(var).ok().as_deref(), &ours),
+        ));
+    }
+    if let Some(supp) = suppressions.get("LSAN_OPTIONS") {
+        let ours = format!("suppressions={supp}");
+        vars.push((
+            "LSAN_OPTIONS".to_owned(),
+            merge_options(std::env::var("LSAN_OPTIONS").ok().as_deref(), &ours),
+        ));
+    }
+    vars
+}
+
 /// The CTest run of one profile's build, with sanitizer options when `sanitize` is set.
 pub fn command(
     build: &Path,
@@ -107,23 +136,12 @@ pub fn command(
     ]);
     cmd = cmd.args(&cfg.ctest_args);
     if sanitize {
-        for (var, options) in OPTIONS {
-            let name = var.split('_').next().unwrap_or_default().to_lowercase();
-            let mut ours = format!("{options}:log_path={}", log_dir.join(name).display());
-            if let Some(supp) = suppressions.get(var) {
-                ours.push_str(&format!(":suppressions={}", supp.display()));
-            }
-            cmd = cmd.env(
-                var,
-                merge_options(std::env::var(var).ok().as_deref(), &ours),
-            );
-        }
-        if let Some(supp) = suppressions.get("LSAN_OPTIONS") {
-            let ours = format!("suppressions={}", supp.display());
-            cmd = cmd.env(
-                "LSAN_OPTIONS",
-                merge_options(std::env::var("LSAN_OPTIONS").ok().as_deref(), &ours),
-            );
+        let supp_strs: BTreeMap<&'static str, String> = suppressions
+            .iter()
+            .map(|(&k, v)| (k, v.to_string_lossy().into_owned()))
+            .collect();
+        for (var, val) in sanitizer_env(&log_dir.to_string_lossy(), &supp_strs) {
+            cmd = cmd.env(var, val);
         }
     }
     cmd

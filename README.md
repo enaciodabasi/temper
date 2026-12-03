@@ -108,11 +108,14 @@ Builds and runs CTest for each selected profile (`asan-ubsan`, `tsan`, `msan`, `
 (`llvm-cov`) line/function coverage, and writes `<out>/dynamic/findings.sarif`,
 `<out>/dynamic/report.json`, `<out>/dynamic/report.md`, and `<out>/dynamic/lcov.info` (when
 `coverage` runs). `msan` requires Clang (skips on GCC projects); `valgrind` works with both GCC
-and Clang.
+and Clang. Pass `--remote NAME` to cross-compile locally, stage and run tests on a named
+`[remotes.<NAME>]` SSH board, and pull sanitizer logs / Valgrind XML / coverage artifacts back for
+local parsing and gating.
 
 ```sh
 temper dynamic --profiles asan-ubsan,tsan,coverage
 temper dynamic --profiles msan,valgrind
+temper dynamic --profiles asan-ubsan,coverage --remote rpi4
 ```
 
 ### `temper bench`
@@ -125,9 +128,16 @@ and `<out>/bench/report.md`.
 - With `--base REF`: checks out `REF` (and optional `--head REF`) in detached worktrees, runs
   alternating rounds, computes two-sided Mann-Whitney U p-values, lists added/removed benchmarks
   without gating on them, and fails the gate on any regression.
+- With `--remote NAME[,NAME...]`: cross-compiles locally using `[remotes.<NAME>]` overrides,
+  stages binaries (and in-tree shared libraries) once over multiplexed SSH, runs rounds on the
+  target board with board locking and thermal/frequency checks, and cleans up the remote staging
+  directory on exit or `SIGINT`/`SIGTERM`. Pass multiple comma-separated targets (including
+  `local`) for a cross-architecture matrix report.
 
 ```sh
 temper bench --filter BM_Sum
+temper bench --remote rpi4 --base main --filter BM_Sum
+temper bench --remote local,rpi4 --base main --filter BM_Sum
 temper bench --base HEAD~1 --head HEAD --filter BM_Sum
 ```
 
@@ -173,6 +183,16 @@ rounds = 3                  # alternating rounds for --base comparison
 alpha = 0.05                # Mann-Whitney U significance level
 threshold_pct = 5.0         # minimum relative delta (%) to classify
 # cpu = 0                   # optional CPU index for taskset -c pinning
+
+# [remotes.rpi4]            # named SSH target for `temper doctor --remote` / `temper bench --remote`
+# host = "pi@192.168.1.42"  # SSH destination or ~/.ssh/config alias
+# toolchain_file = "cmake/aarch64.cmake"
+# preset = ""               # optional CMake preset overriding [project].preset
+# cmake_args = []           # extra CMake args appended to [project].cmake_args
+# remote_dir = "/tmp/temper"
+# cpu = 3                   # optional CPU pin overriding [bench].cpu
+# stage_files = []          # optional extra files/dirs staged next to benchmarks
+# ssh_options = []          # optional extra -o SSH options (e.g. "Port=2222")
 ```
 
 ## Baseline workflow

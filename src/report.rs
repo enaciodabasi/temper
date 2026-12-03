@@ -1,7 +1,7 @@
 //! `<out>/<command>/report.json` and `report.md`, plus the GitHub step summary (R32, R33).
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::bench::Benchmark;
-use crate::bench::compare::BenchVerdict;
+use crate::bench::compare::{BenchVerdict, Class};
 use crate::dynamic::coverage::Coverage;
 use crate::error::{Error, Result, Verdict};
 use crate::findings::{Finding, State, ToolError, level_str};
@@ -34,6 +34,64 @@ pub struct Report<'a> {
     pub benchmarks: Option<&'a [Benchmark]>,
     /// Per-benchmark comparison verdicts, from `temper bench --base` (R27, R31).
     pub comparison: Option<&'a [BenchVerdict]>,
+    /// Multi-target summary, from `temper bench --remote a,b`.
+    pub matrix: Option<&'a [MatrixEntry]>,
+}
+
+/// One target's outcome in a multi-target `temper bench --remote a,b` matrix run.
+#[derive(Debug, Clone)]
+pub struct MatrixEntry {
+    pub target: String,
+    pub host: String,
+    pub arch: String,
+    pub verdict: Verdict,
+    pub report_path: String,
+    pub benchmarks: Option<Vec<Benchmark>>,
+    pub comparison: Option<Vec<BenchVerdict>>,
+}
+
+impl MatrixEntry {
+    fn verdict_name(&self) -> &'static str {
+        match self.verdict {
+            Verdict::Pass => "pass",
+            Verdict::GateFailed => "fail",
+        }
+    }
+
+    fn benchmark_count(&self) -> usize {
+        if let Some(c) = &self.comparison {
+            c.len()
+        } else if let Some(b) = &self.benchmarks {
+            b.len()
+        } else {
+            0
+        }
+    }
+
+    fn regression_count(&self) -> usize {
+        self.comparison.as_ref().map_or(0, |c| {
+            c.iter().filter(|v| v.class == Class::Regression).count()
+        })
+    }
+
+    fn json(&self) -> Value {
+        let mut obj = json!({
+            "target": self.target,
+            "host": self.host,
+            "arch": self.arch,
+            "verdict": self.verdict_name(),
+            "report": self.report_path,
+            "benchmarks_count": self.benchmark_count(),
+            "regressions": self.regression_count(),
+        });
+        if let Some(benchmarks) = &self.benchmarks {
+            obj["benchmarks"] = benchmarks.iter().map(Benchmark::json).collect();
+        }
+        if let Some(comparison) = &self.comparison {
+            obj["comparison"] = comparison.iter().map(BenchVerdict::json).collect();
+        }
+        obj
+    }
 }
 
 impl Report<'_> {
@@ -111,6 +169,9 @@ impl Report<'_> {
         }
         if let Some(comparison) = self.comparison {
             json["comparison"] = comparison.iter().map(BenchVerdict::json).collect();
+        }
+        if let Some(matrix) = self.matrix {
+            json["matrix"] = matrix.iter().map(MatrixEntry::json).collect();
         }
         json
     }
@@ -201,6 +262,81 @@ impl Report<'_> {
                 "Class",
             ];
             table(&mut md, &header, rows);
+        }
+        if let Some(matrix) = self.matrix {
+            md.push_str("\n## Target matrix\n\n");
+            let summary_rows = matrix.iter().map(|m| {
+                vec![
+                    m.target.clone(),
+                    m.arch.clone(),
+                    m.host.clone(),
+                    m.verdict_name().to_owned(),
+                    m.benchmark_count().to_string(),
+                    m.regression_count().to_string(),
+                    m.report_path.clone(),
+                ]
+            });
+            table(
+                &mut md,
+                &[
+                    "Target",
+                    "Arch",
+                    "Host",
+                    "Verdict",
+                    "Benchmarks",
+                    "Regressions",
+                    "Report",
+                ],
+                summary_rows,
+            );
+
+            let mut names = BTreeSet::new();
+            for entry in matrix {
+                if let Some(bs) = &entry.benchmarks {
+                    for b in bs {
+                        names.insert(b.name.clone());
+                    }
+                }
+                if let Some(cs) = &entry.comparison {
+                    for c in cs {
+                        names.insert(c.benchmark.clone());
+                    }
+                }
+            }
+            if !names.is_empty() {
+                md.push_str("\n## Cross-target comparison\n\n");
+                let mut header_owned = Vec::with_capacity(matrix.len() + 1);
+                header_owned.push("Benchmark".to_owned());
+                for m in matrix {
+                    header_owned.push(format!("{} ({})", m.target, m.arch));
+                }
+                let header_refs: Vec<&str> = header_owned.iter().map(String::as_str).collect();
+                let rows = names.iter().map(|name| {
+                    let mut row = Vec::with_capacity(matrix.len() + 1);
+                    row.push(name.clone());
+                    for entry in matrix {
+                        let cell = if let Some(cs) = &entry.comparison {
+                            cs.iter().find(|c| &c.benchmark == name).map_or_else(
+                                || "-".to_owned(),
+                                |c| match c.delta_pct {
+                                    Some(d) => format!("{d:+.1}% ({})", c.class.as_str()),
+                                    None => c.class.as_str().to_owned(),
+                                },
+                            )
+                        } else if let Some(bs) = &entry.benchmarks {
+                            bs.iter().find(|b| &b.name == name).map_or_else(
+                                || "-".to_owned(),
+                                |b| format!("{:.1} ns", b.median_ns),
+                            )
+                        } else {
+                            "-".to_owned()
+                        };
+                        row.push(cell);
+                    }
+                    row
+                });
+                table(&mut md, &header_refs, rows);
+            }
         }
         if !self.findings.is_empty() {
             md.push_str("\n## Findings\n\n");
@@ -396,6 +532,7 @@ mod tests {
             coverage: None,
             benchmarks: None,
             comparison: None,
+            matrix: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();
@@ -428,5 +565,65 @@ mod tests {
         for (secs, want) in cases {
             assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(secs)), want);
         }
+    }
+
+    #[test]
+    fn matrix_report_renders_summary_and_cross_target_table() {
+        let env = base_environment();
+        let matrix = vec![
+            MatrixEntry {
+                target: "local".into(),
+                host: "local".into(),
+                arch: "x86_64".into(),
+                verdict: Verdict::Pass,
+                report_path: "remotes/local/bench/report.md".into(),
+                benchmarks: Some(vec![Benchmark {
+                    name: "BM_Sum/64".into(),
+                    executable: "sum_bench".into(),
+                    median_ns: 12.5,
+                    cv: 0.01,
+                    repetitions: 5,
+                }]),
+                comparison: None,
+            },
+            MatrixEntry {
+                target: "rpi4".into(),
+                host: "pi@192.168.1.42".into(),
+                arch: "aarch64".into(),
+                verdict: Verdict::Pass,
+                report_path: "remotes/rpi4/bench/report.md".into(),
+                benchmarks: Some(vec![Benchmark {
+                    name: "BM_Sum/64".into(),
+                    executable: "sum_bench".into(),
+                    median_ns: 48.0,
+                    cv: 0.02,
+                    repetitions: 5,
+                }]),
+                comparison: None,
+            },
+        ];
+        let report = Report {
+            command: "bench",
+            verdict: Verdict::Pass,
+            tools: &[],
+            environment: &env,
+            findings: &[],
+            tool_errors: &[],
+            generated_at: "2026-12-03T12:00:00Z",
+            coverage: None,
+            benchmarks: None,
+            comparison: None,
+            matrix: Some(&matrix),
+        };
+        let json = report.json();
+        assert_eq!(json["matrix"].as_array().unwrap().len(), 2);
+        assert_eq!(json["matrix"][1]["arch"], "aarch64");
+        let md = report.markdown();
+        assert!(md.contains("## Target matrix"), "{md}");
+        assert!(md.contains("## Cross-target comparison"), "{md}");
+        assert!(md.contains("local (x86_64)"), "{md}");
+        assert!(md.contains("rpi4 (aarch64)"), "{md}");
+        assert!(md.contains("12.5 ns"), "{md}");
+        assert!(md.contains("48.0 ns"), "{md}");
     }
 }

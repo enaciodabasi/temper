@@ -61,6 +61,62 @@ pub fn executables(build: &Path, targets: &[String]) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
+/// Shared library artifacts built in `build` (used to stage runtime dependencies on remotes).
+/// No reply means no shared libraries.
+pub fn shared_libraries(build: &Path) -> Result<Vec<PathBuf>> {
+    let reply = build.join(".cmake/api/v1/reply");
+    let Ok(entries) = fs::read_dir(&reply) else {
+        return Ok(Vec::new());
+    };
+    let Some(index) = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("index-") && n.ends_with(".json"))
+        .max()
+    else {
+        return Ok(Vec::new());
+    };
+    let read = |name: &str| -> Result<Value> {
+        let path = reply.join(name);
+        let text = fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        serde_json::from_str(&text).map_err(|e| {
+            Error::Environment(format!(
+                "unreadable CMake File API reply {}: {e}",
+                path.display()
+            ))
+        })
+    };
+    let index = read(&index)?;
+    let Some(codemodel) = index["reply"]["codemodel-v2"]["jsonFile"].as_str() else {
+        return Ok(Vec::new());
+    };
+    let codemodel = read(codemodel)?;
+    let mut libs = Vec::new();
+    let refs = codemodel["configurations"][0]["targets"].as_array();
+    for file in refs
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["jsonFile"].as_str())
+    {
+        let target = read(file)?;
+        if target["type"] != "SHARED_LIBRARY" {
+            continue;
+        }
+        for artifact in target["artifacts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["path"].as_str())
+        {
+            let path = build.join(artifact);
+            if path.exists() {
+                libs.push(path);
+            }
+        }
+    }
+    Ok(libs)
+}
+
 /// The executable targets in the newest reply in `reply`, in code model order.
 pub fn read_reply(reply: &Path, build: &Path) -> Result<Vec<Target>> {
     let Ok(entries) = fs::read_dir(reply) else {

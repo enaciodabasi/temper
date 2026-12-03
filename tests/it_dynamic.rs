@@ -556,3 +556,130 @@ fn valgrind_passes_clean_and_catches_buggy_uaf() {
         "{findings:#?}"
     );
 }
+
+#[test]
+fn remote_dynamic_runs_sanitizers_and_coverage_over_ssh() {
+    if !have_tools() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let fake_bin = tempfile::tempdir().unwrap();
+    let ssh_script = "#!/bin/sh
+for arg in \"$@\"; do
+  if [ \"$arg\" = \"-V\" ]; then
+    echo 'OpenSSH_9.6p1' >&2
+    exit 0
+  fi
+  if [ \"$arg\" = \"exit\" ]; then
+    exit 0
+  fi
+done
+for last; do :; done
+exec /bin/sh -c \"$last\"
+";
+    let scp_script = "#!/bin/sh
+found_dd=0
+srcs=\"\"
+last=\"\"
+for arg in \"$@\"; do
+  if [ \"$found_dd\" -eq 0 ]; then
+    if [ \"$arg\" = \"--\" ]; then
+      found_dd=1
+    fi
+    continue
+  fi
+  if [ -n \"$last\" ]; then
+    srcs=\"$srcs $last\"
+  fi
+  last=\"$arg\"
+done
+# Strip host: prefix from either source (pull) or dest (push).
+dest=\"${last#*:}\"
+for s in $srcs; do
+  cp -r -p \"${s#*:}\" \"$dest\"
+done
+";
+    for (name, body) in [("ssh", ssh_script), ("scp", scp_script)] {
+        let p = fake_bin.path().join(name);
+        fs::write(&p, body).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // 1. Clean project: asan-ubsan + coverage passes and exports lcov.info.
+    let remote_root = tempfile::tempdir().unwrap();
+    let clean = copy_project("clean");
+    fs::write(
+        clean.path().join("temper.toml"),
+        format!(
+            "[remotes.board]\nhost = \"dev@fake-board\"\nremote_dir = \"{}\"\n",
+            remote_root.path().display()
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(clean.path())
+        .args([
+            "dynamic",
+            "--profiles",
+            "asan-ubsan,coverage",
+            "--remote",
+            "board",
+        ])
+        .env("PATH", &path_env)
+        .output()
+        .expect("failed to start temper");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    let rep = report(clean.path());
+    assert_eq!(rep["verdict"], "pass", "{rep:#}");
+    assert_eq!(rep["environment"]["remote"], "board");
+    assert_eq!(rep["environment"]["remote_host"], "dev@fake-board");
+    assert!(
+        rep["coverage"]["lines"]["covered"].as_u64().unwrap() > 0,
+        "{rep:#}"
+    );
+    assert!(clean.path().join(".temper/out/dynamic/lcov.info").is_file());
+    let leftover: Vec<_> = fs::read_dir(remote_root.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("run-"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "remote staging dir not cleaned up: {leftover:?}"
+    );
+
+    // 2. Buggy project: remote ASan/UBSan catches heap-use-after-free and fails gate.
+    let buggy = copy_project("buggy");
+    fs::write(
+        buggy.path().join("temper.toml"),
+        format!(
+            "[remotes.board]\nhost = \"dev@fake-board\"\nremote_dir = \"{}\"\n",
+            remote_root.path().display()
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(buggy.path())
+        .args(["dynamic", "--profiles", "asan-ubsan", "--remote", "board"])
+        .env("PATH", &path_env)
+        .output()
+        .expect("failed to start temper");
+    let rep = report(buggy.path());
+    assert_eq!(out.status.code(), Some(1), "{rep:#}");
+    let findings = rep["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule_id"] == "asan/heap-use-after-free"),
+        "{findings:#?}"
+    );
+}

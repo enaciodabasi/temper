@@ -348,3 +348,79 @@ fn msan_and_valgrind_preflight_checks_tools() {
         Some(0)
     );
 }
+
+#[test]
+fn doctor_and_bench_remote_validation_and_probe() {
+    let env = Env::new(&[], &[]);
+    // Unknown remote exits 2.
+    let out = env.temper(&["doctor", "--remote", "rpi4"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("unknown remote 'rpi4'"));
+
+    let out = env.temper(&["bench", "--remote", "rpi4"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("unknown remote 'rpi4'"));
+
+    // Missing toolchain file exits 3.
+    fs::write(
+        env.root().join("temper.toml"),
+        "[remotes.rpi4]\nhost = \"pi@192.168.1.42\"\ntoolchain_file = \"cmake/missing.cmake\"\n",
+    )
+    .unwrap();
+    let out = env.temper(&["doctor", "--remote", "rpi4"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        text(&out.stderr).contains("toolchain file"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    // With toolchain file and fake ssh, doctor probes the remote board and exits 0.
+    fs::create_dir_all(env.root().join("cmake")).unwrap();
+    fs::write(env.root().join("cmake/missing.cmake"), "# toolchain\n").unwrap();
+    let ssh_script = "#!/bin/sh
+case \"$*\" in
+  *-V*) echo 'OpenSSH_9.6p1' >&2; exit 0 ;;
+  *ARCH=*)
+    printf 'ARCH=aarch64\\nKERNEL=6.6.28\\nCPUS=4\\nLOADAVG=0.05 0.04 0.01\\nGOVERNOR=performance\\nTASKSET=yes\\nCPU_MODEL=Cortex-A72\\nMAX_FREQ_KHZ=1800000\\nTEMP_MC=49000\\n'
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+";
+    let ssh_path = env.bin.path().join("ssh");
+    fs::write(&ssh_path, ssh_script).unwrap();
+    fs::set_permissions(&ssh_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = env.temper(&["doctor", "--remote", "rpi4"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
+    assert!(
+        stdout.contains("remote:       rpi4 (pi@192.168.1.42)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("arch:       aarch64 (kernel 6.6.28)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("cpu:        Cortex-A72"), "{stdout}");
+    assert!(stdout.contains("taskset:    found"), "{stdout}");
+    assert!(stdout.contains("governor:   performance"), "{stdout}");
+
+    // Multi-remote doctor probes every listed remote (skipping built-in `local`).
+    fs::write(
+        env.root().join("temper.toml"),
+        "[remotes.rpi4]\nhost = \"pi@192.168.1.42\"\n[remotes.arm32]\nhost = \"dev@192.168.1.43\"\n",
+    )
+    .unwrap();
+    let out = env.temper(&["doctor", "--remote", "local,rpi4,arm32"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
+    assert!(
+        stdout.contains("remote:       rpi4 (pi@192.168.1.42)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("remote:       arm32 (dev@192.168.1.43)"),
+        "{stdout}"
+    );
+}

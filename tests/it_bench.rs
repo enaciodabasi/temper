@@ -360,3 +360,133 @@ fn ac6_sigint_cleans_up_worktrees_and_exits_130() {
     assert_eq!(output.status.code(), Some(130), "{stderr}");
     assert_eq!(worktree_count(root), 1, "worktree left behind after SIGINT");
 }
+
+#[test]
+fn remote_bench_stages_runs_and_cleans_up_over_ssh() {
+    if !have_tools() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let remote_root = tempfile::tempdir().unwrap();
+    let config = format!(
+        "[bench]\nrepetitions = 2\n\n[remotes.board]\nhost = \"dev@fake-board\"\nremote_dir = \"{}\"\n",
+        remote_root.path().display()
+    );
+    let project = git_bench_project(&config);
+    let root = project.path();
+
+    // Fake ssh and scp on PATH that execute staged commands locally inside remote_root.
+    let fake_bin = tempfile::tempdir().unwrap();
+    let ssh_script = "#!/bin/sh
+for arg in \"$@\"; do
+  if [ \"$arg\" = \"-V\" ]; then
+    echo 'OpenSSH_9.6p1' >&2
+    exit 0
+  fi
+  if [ \"$arg\" = \"exit\" ]; then
+    exit 0
+  fi
+done
+for last; do :; done
+exec /bin/sh -c \"$last\"
+";
+    let scp_script = "#!/bin/sh
+found_dd=0
+srcs=\"\"
+last=\"\"
+for arg in \"$@\"; do
+  if [ \"$found_dd\" -eq 0 ]; then
+    if [ \"$arg\" = \"--\" ]; then
+      found_dd=1
+    fi
+    continue
+  fi
+  if [ -n \"$last\" ]; then
+    srcs=\"$srcs $last\"
+  fi
+  last=\"$arg\"
+done
+dest=\"${last#*:}\"
+cp -r -p $srcs \"$dest\"
+";
+    for (name, body) in [("ssh", ssh_script), ("scp", scp_script)] {
+        let p = fake_bin.path().join(name);
+        fs::write(&p, body).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(["bench", "--remote", "board", "--filter", "BM_Sum/64"])
+        .env("PATH", path_env)
+        .output()
+        .expect("failed to start temper");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+
+    // Report records remote metadata and benchmark results.
+    let text = fs::read_to_string(root.join(".temper/out/bench/report.json")).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["verdict"], "pass", "{report:#}");
+    assert_eq!(report["environment"]["remote"], "board");
+    assert_eq!(report["environment"]["remote_host"], "dev@fake-board");
+    assert!(report["environment"]["remote_arch"].is_string());
+    let rows = report["benchmarks"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "BM_Sum/64");
+
+    // Staged run-* directory was cleaned up on drop.
+    let leftover: Vec<_> = fs::read_dir(remote_root.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("run-"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "remote staging dir not cleaned up: {leftover:?}"
+    );
+
+    // Multi-target matrix: local + remote board in one run.
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(["bench", "--remote", "local,board", "--filter", "BM_Sum/64"])
+        .env("PATH", path_env)
+        .output()
+        .expect("failed to start temper");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+
+    let text = fs::read_to_string(root.join(".temper/out/bench/report.json")).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["verdict"], "pass", "{report:#}");
+    let matrix = report["matrix"].as_array().unwrap();
+    assert_eq!(matrix.len(), 2);
+    assert_eq!(matrix[0]["target"], "local");
+    assert_eq!(matrix[1]["target"], "board");
+    assert!(
+        root.join(".temper/out/remotes/local/bench/report.json")
+            .is_file()
+    );
+    assert!(
+        root.join(".temper/out/remotes/board/bench/report.json")
+            .is_file()
+    );
+
+    let md = fs::read_to_string(root.join(".temper/out/bench/report.md")).unwrap();
+    assert!(md.contains("## Target matrix"), "{md}");
+    assert!(md.contains("## Cross-target comparison"), "{md}");
+    assert!(md.contains(r"BM\_Sum/64"), "{md}");
+}

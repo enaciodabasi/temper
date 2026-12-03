@@ -3,10 +3,11 @@
 
 use std::path::Path;
 
-use crate::config::Config;
+use crate::config::{Config, RemoteConfig};
 use crate::error::{Error, Result, Verdict};
 use crate::exec::Runner;
 use crate::project::{CxxStandard, Project};
+use crate::remote::{SshSession, probe_remote};
 use crate::toolchain::{self, Compiler, Need, Probes, Status, Tool};
 
 pub fn run(
@@ -14,6 +15,7 @@ pub fn run(
     config: &Config,
     out_dir: &Path,
     runner: &dyn Runner,
+    remotes: &[(&str, &RemoteConfig)],
 ) -> Result<Verdict> {
     let cwd = &project.root;
     let probes = Probes::run(runner, cwd, Tool::all())?;
@@ -99,6 +101,10 @@ pub fn run(
             );
         }
     }
+    for &(remote_name, remote_cfg) in remotes {
+        check_remote(project, config, runner, remote_name, remote_cfg)?;
+    }
+
     if unmet.is_empty() {
         return Ok(Verdict::Pass);
     }
@@ -107,6 +113,65 @@ pub fn run(
         .map(|(need, users)| need.message(users))
         .collect();
     Err(Error::Environment(messages.join("\n")))
+}
+
+fn check_remote(
+    project: &Project,
+    config: &Config,
+    runner: &dyn Runner,
+    name: &str,
+    remote: &RemoteConfig,
+) -> Result<()> {
+    let eff_project = config.project.for_remote(remote);
+    if let Some(tc) = &eff_project.toolchain_file {
+        let resolved = if tc.is_absolute() {
+            tc.clone()
+        } else {
+            project.root.join(tc)
+        };
+        if !resolved.is_file() {
+            return Err(Error::Environment(format!(
+                "remote '{name}': toolchain file {} not found",
+                resolved.display()
+            )));
+        }
+    }
+    let session = SshSession::connect(runner, name, remote, &project.root)?;
+    let cpu = remote.cpu.or(config.bench.cpu);
+    let info = probe_remote(&session, cpu)?;
+
+    println!("remote:       {name} ({})", remote.host);
+    println!("  arch:       {} (kernel {})", info.arch, info.kernel);
+    if let Some(model) = &info.cpu_model {
+        println!("  cpu:        {model}");
+    }
+    if let Some(mhz) = info.thermal.max_freq_mhz {
+        println!("  max freq:   {mhz:.0} MHz");
+    }
+    if let Some(temp) = info.thermal.max_temp_c {
+        println!("  temp:       {temp:.1} °C");
+    }
+    println!(
+        "  taskset:    {}",
+        if info.has_taskset {
+            "found"
+        } else {
+            "missing (optional)"
+        }
+    );
+    let gov = if info.noise.governors.is_empty() {
+        "unknown".to_owned()
+    } else {
+        info.noise.governors.join(", ")
+    };
+    println!("  governor:   {gov}");
+    if let Some(tc) = &eff_project.toolchain_file {
+        println!("  toolchain:  {}", tc.display());
+    }
+    for warning in info.noise.warnings() {
+        eprintln!("warning: remote '{name}': {warning}");
+    }
+    Ok(())
 }
 
 /// The compiler named by `var`, else `default`.

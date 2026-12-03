@@ -1,5 +1,6 @@
 //! `temper.toml` loading (R3). Every key is optional; an absent file means all defaults.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
@@ -20,6 +21,59 @@ pub struct Config {
     pub static_: StaticConfig,
     pub dynamic: DynamicConfig,
     pub bench: BenchConfig,
+    pub remotes: BTreeMap<String, RemoteConfig>,
+}
+
+impl Config {
+    /// Looks up a named `[remotes.<name>]` entry, returning exit-2 usage error if unknown.
+    pub fn remote(&self, name: &str) -> Result<&RemoteConfig> {
+        self.remotes.get(name).ok_or_else(|| {
+            if self.remotes.is_empty() {
+                Error::Usage(format!(
+                    "unknown remote '{name}': no [remotes.<name>] entries defined in {FILE_NAME}"
+                ))
+            } else {
+                let known: Vec<&str> = self.remotes.keys().map(String::as_str).collect();
+                Error::Usage(format!(
+                    "unknown remote '{name}'; configured remotes: {}",
+                    known.join(", ")
+                ))
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteConfig {
+    /// SSH destination (`user@host`, `host`, or an alias from `~/.ssh/config`).
+    #[serde(deserialize_with = "safe_ssh_arg")]
+    pub host: String,
+    /// Optional CMake configure preset overriding `[project].preset`.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Optional CMake toolchain file overriding `[project].toolchain_file`.
+    #[serde(default)]
+    pub toolchain_file: Option<PathBuf>,
+    /// Extra CMake configure arguments appended to `[project].cmake_args`.
+    #[serde(default)]
+    pub cmake_args: Vec<String>,
+    /// Remote staging directory root (default: `/tmp/temper`).
+    #[serde(default = "default_remote_dir", deserialize_with = "safe_remote_dir")]
+    pub remote_dir: String,
+    /// Optional CPU index for `taskset -c` on the remote board (overrides `[bench].cpu`).
+    #[serde(default)]
+    pub cpu: Option<u32>,
+    /// Optional extra files or directories (relative to project root) to stage next to benchmarks.
+    #[serde(default)]
+    pub stage_files: Vec<PathBuf>,
+    /// Optional extra SSH options passed via `-o` (e.g. `Port=2222`).
+    #[serde(default)]
+    pub ssh_options: Vec<String>,
+}
+
+fn default_remote_dir() -> String {
+    "/tmp/temper".to_owned()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -31,6 +85,21 @@ pub struct ProjectConfig {
     pub cmake_args: Vec<String>,
     pub generator: Option<String>,
     pub compiler_launcher: CompilerLauncher,
+}
+
+impl ProjectConfig {
+    /// Returns a copy of `self` with a remote's cross-compilation overrides applied.
+    pub fn for_remote(&self, remote: &RemoteConfig) -> Self {
+        let mut merged = self.clone();
+        if let Some(preset) = &remote.preset {
+            merged.preset = Some(preset.clone());
+        }
+        if let Some(tc) = &remote.toolchain_file {
+            merged.toolchain_file = Some(tc.clone());
+        }
+        merged.cmake_args.extend(remote.cmake_args.iter().cloned());
+        merged
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -169,7 +238,23 @@ pub fn load(root: &Path, explicit: Option<&Path>) -> Result<Config> {
         }
         Err(e) => return Err(Error::io(path, e)),
     };
-    toml::from_str(&src).map_err(|e| describe(&path, &src, &e))
+    let cfg: Config = toml::from_str(&src).map_err(|e| describe(&path, &src, &e))?;
+    for name in cfg.remotes.keys() {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            || name == "."
+            || name == ".."
+            || name == "local"
+        {
+            return Err(Error::Config(format!(
+                "{}: invalid remote name '{name}': use ASCII letters, digits, '-', '_', '.' (and not 'local')",
+                path.display()
+            )));
+        }
+    }
+    Ok(cfg)
 }
 
 /// Formats a parse error as `PATH:LINE: message`, naming the key whose value is invalid.
@@ -215,6 +300,33 @@ fn percentage<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> 
     checked(v, (0.0..=100.0).contains(&v), "a percentage from 0 to 100").map(Some)
 }
 
+fn safe_ssh_arg<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed != s {
+        return Err(serde::de::Error::custom(
+            "must be non-empty without leading or trailing whitespace",
+        ));
+    }
+    if s.starts_with('-') {
+        return Err(serde::de::Error::custom("must not start with '-'"));
+    }
+    if s.chars().any(char::is_whitespace) {
+        return Err(serde::de::Error::custom("must not contain whitespace"));
+    }
+    Ok(s)
+}
+
+fn safe_remote_dir<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.trim().is_empty() || s.starts_with('-') || s.contains('\n') || s.contains('\0') {
+        return Err(serde::de::Error::custom(
+            "must be a non-empty path not starting with '-'",
+        ));
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +361,65 @@ mod tests {
         assert_eq!(cfg.static_.tools, [StaticTool::GccAnalyzer]);
         assert_eq!(cfg.static_.fail_on, Level::Warning);
         assert_eq!(cfg.dynamic.min_line_coverage, Some(80.0));
+    }
+
+    #[test]
+    fn remote_config_parses_and_merges_project_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = r#"
+[project]
+cmake_args = ["-DFOO=1"]
+
+[remotes.rpi4]
+host = "pi@192.168.1.42"
+toolchain_file = "cmake/aarch64.cmake"
+cmake_args = ["-DARM64=ON"]
+cpu = 3
+stage_files = ["testdata"]
+ssh_options = ["Port=2222"]
+"#;
+        fs::write(dir.path().join(FILE_NAME), src).unwrap();
+        let cfg = load(dir.path(), None).unwrap();
+        let rpi = cfg.remote("rpi4").unwrap();
+        assert_eq!(rpi.host, "pi@192.168.1.42");
+        assert_eq!(rpi.remote_dir, "/tmp/temper");
+        assert_eq!(rpi.cpu, Some(3));
+        assert_eq!(rpi.ssh_options, ["Port=2222"]);
+
+        let merged = cfg.project.for_remote(rpi);
+        assert_eq!(
+            merged.toolchain_file,
+            Some(PathBuf::from("cmake/aarch64.cmake"))
+        );
+        assert_eq!(merged.cmake_args, ["-DFOO=1", "-DARM64=ON"]);
+
+        let err = cfg.remote("missing").unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("rpi4"));
+    }
+
+    #[test]
+    fn remote_config_rejects_unsafe_host_and_name() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[remotes.bad]\nhost = \"-oProxyCommand=evil\"\n",
+        )
+        .unwrap();
+        assert_eq!(load(dir.path(), None).unwrap_err().exit_code(), 2);
+
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[remotes.\"../escape\"]\nhost = \"pi@board\"\n",
+        )
+        .unwrap();
+        assert_eq!(load(dir.path(), None).unwrap_err().exit_code(), 2);
+
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[remotes.local]\nhost = \"pi@board\"\n",
+        )
+        .unwrap();
+        assert_eq!(load(dir.path(), None).unwrap_err().exit_code(), 2);
     }
 }
