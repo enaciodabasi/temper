@@ -6,8 +6,8 @@ in one CLI binary (GPL-3.0-only).
 - **`doctor`**: inspect the project, compilers, C++ standard, and installed tools.
 - **`static`**: run `clang-tidy`, `cppcheck`, and optional `gcc-analyzer`, normalize and
   fingerprint findings, apply `.temper/baseline.json`, and emit SARIF 2.1.0 + JSON/Markdown reports.
-- **`dynamic`**: build and run CTest under `asan-ubsan`, `tsan`, and `coverage` (LLVM source-based
-  coverage), classify sanitizer logs, and gate on defects or minimum line coverage.
+- **`dynamic`**: build and run CTest under `asan-ubsan`, `tsan`, and `coverage` (GCC `gcov` or
+  LLVM `llvm-cov`), classify sanitizer logs, and gate on defects or minimum line coverage.
 - **`bench`**: discover and run Google Benchmark executables, probe CPU noise, optionally pin to a
   CPU, and compare `--base REF` against the working tree or `--head REF` in temporary git worktrees
   using a two-sided Mann-Whitney U test.
@@ -25,7 +25,7 @@ cargo install --path .
 ```
 
 Host installs need the C++ tools you plan to use (`cmake`, `ninja`, `clang-tidy`, `cppcheck`,
-`clang++`/`g++`, `llvm-profdata`, `llvm-cov`, `git`, and optionally `taskset`).
+`clang++`/`g++`, `gcov`, `llvm-profdata`, `llvm-cov`, `git`, and optionally `taskset`).
 
 ### Docker image (recommended)
 
@@ -94,7 +94,8 @@ temper static --update-baseline
 ### `temper dynamic`
 
 Builds and runs CTest for each selected profile (`asan-ubsan`, `tsan`, `coverage`), parses
-sanitizer reports and JUnit XML, computes LLVM line/function coverage, and writes
+sanitizer reports and JUnit XML, computes GCC (`gcov`) or LLVM (`llvm-cov`) line/function coverage,
+and writes
 `<out>/dynamic/findings.sarif`, `<out>/dynamic/report.json`, and `<out>/dynamic/report.md`.
 
 ```sh
@@ -190,8 +191,8 @@ When `GITHUB_STEP_SUMMARY` is set, `temper` appends `report.md` to it automatica
 
 ## Known limits
 
-- Coverage uses LLVM source-based coverage (`clang` + `llvm-profdata` + `llvm-cov`); GCC/gcovr is
-  out of scope.
+- Coverage supports GCC (`--coverage` + `gcov`) and Clang (`-fprofile-instr-generate` +
+  `llvm-profdata` + `llvm-cov`); other compilers skip the coverage profile.
 - Only Google Benchmark JSON harnesses are supported (not nanobench).
 - MSan, Valgrind, fuzzing, Bazel/Meson, HTML reports, auto-fix, and LLM triage are out of scope.
 - Benchmarks inside containers or shared VMs can still be noisy despite alternating rounds and

@@ -194,8 +194,8 @@ fn partly_covered() -> tempfile::TempDir {
     project
 }
 
-// T9 AC1 (R24) and AC3 (R32): coverage per project file and in total goes into both reports, and
-// total line coverage below dynamic.min_line_coverage fails the gate.
+// T14 AC2 (R10, R24): coverage uses the project's GCC compiler (Docker default) with --coverage
+// and gcov, reports per-file and total line/function coverage, and enforces min_line_coverage.
 #[test]
 fn t9_ac1_ac3_coverage_is_reported_and_gated() {
     if !have_tools() {
@@ -211,9 +211,23 @@ fn t9_ac1_ac3_coverage_is_reported_and_gated() {
     let out = temper(root, &["dynamic", "--profiles", "coverage"]);
     let report = report(root);
     assert_eq!(out.status.code(), Some(1), "{report:#}");
+    let ver = report["tools"][0]["version"].as_str().unwrap();
+    assert!(ver.starts_with("gcc "), "expected gcc coverage: {ver}");
+    let commands = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    assert!(
+        !commands.contains("-DCMAKE_C_COMPILER=") && !commands.contains("-DCMAKE_CXX_COMPILER="),
+        "coverage should not force compiler:\n{commands}"
+    );
     let coverage = &report["coverage"];
-    assert_eq!(coverage["lines"]["covered"], 5, "{coverage:#}");
-    assert_eq!(coverage["lines"]["count"], 11, "{coverage:#}");
+    assert!(
+        coverage["lines"]["covered"].as_u64().unwrap() > 0,
+        "{coverage:#}"
+    );
+    assert!(
+        coverage["lines"]["covered"].as_u64().unwrap()
+            < coverage["lines"]["count"].as_u64().unwrap(),
+        "{coverage:#}"
+    );
     assert_eq!(coverage["functions"]["covered"], 2, "{coverage:#}");
     let extra = coverage["files"]
         .as_array()
@@ -221,13 +235,8 @@ fn t9_ac1_ac3_coverage_is_reported_and_gated() {
         .iter()
         .find(|f| f["path"] == "extra.cpp")
         .unwrap();
-    assert_eq!(
-        (
-            extra["lines"]["covered"].as_u64(),
-            extra["lines"]["count"].as_u64()
-        ),
-        (Some(0), Some(6))
-    );
+    assert_eq!(extra["lines"]["covered"].as_u64(), Some(0), "{extra:#}");
+    assert!(extra["lines"]["count"].as_u64().unwrap() > 0, "{extra:#}");
     let md = fs::read_to_string(root.join(".temper/out/dynamic/report.md")).unwrap();
     assert!(
         md.contains("## Coverage") && md.contains("extra.cpp"),
@@ -236,7 +245,7 @@ fn t9_ac1_ac3_coverage_is_reported_and_gated() {
 
     fs::write(
         root.join("temper.toml"),
-        "[dynamic]\nmin_line_coverage = 40\n",
+        "[dynamic]\nmin_line_coverage = 30\n",
     )
     .unwrap();
     let out = temper(root, &["dynamic", "--profiles", "coverage"]);
@@ -248,34 +257,43 @@ fn t9_ac1_ac3_coverage_is_reported_and_gated() {
     );
 }
 
-// T9 AC2: when the project forces a compiler other than clang, coverage is skipped with a notice
-// naming clang, not failed.
+// T14 AC4 (R24): when a project selects Clang via project.cmake_args, coverage uses llvm-cov and
+// enforces dynamic.min_line_coverage.
 #[test]
-fn t9_ac2_coverage_is_skipped_without_clang() {
+fn t14_ac4_clang_coverage_via_cmake_args() {
     if !have_tools() {
         return;
     }
-    let project = copy_project("clean");
+    let project = partly_covered();
     let root = project.path();
-    fs::write(
-        root.join("gcc.cmake"),
-        "set(CMAKE_C_COMPILER gcc)\nset(CMAKE_CXX_COMPILER g++)\n",
-    )
-    .unwrap();
+    let clang_cfg = "[project]\ncmake_args = [\"-DCMAKE_C_COMPILER=clang\", \"-DCMAKE_CXX_COMPILER=clang++\"]\n";
     fs::write(
         root.join("temper.toml"),
-        "[project]\ntoolchain_file = \"gcc.cmake\"\n",
+        format!("{clang_cfg}[dynamic]\nmin_line_coverage = 90\n"),
     )
     .unwrap();
     let out = temper(root, &["dynamic", "--profiles", "coverage"]);
     let report = report(root);
-    assert_eq!(out.status.code(), Some(0), "{report:#}");
-    let version = report["tools"][0]["version"].as_str().unwrap();
-    assert!(
-        version.starts_with("skipped: needs clang, project compiler is GNU"),
-        "{version}"
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+    let ver = report["tools"][0]["version"].as_str().unwrap();
+    assert!(ver.starts_with("clang "), "expected clang coverage: {ver}");
+    let coverage = &report["coverage"];
+    assert_eq!(coverage["lines"]["covered"], 5, "{coverage:#}");
+    assert_eq!(coverage["lines"]["count"], 11, "{coverage:#}");
+    assert_eq!(coverage["functions"]["covered"], 2, "{coverage:#}");
+
+    fs::write(
+        root.join("temper.toml"),
+        format!("{clang_cfg}[dynamic]\nmin_line_coverage = 40\n"),
+    )
+    .unwrap();
+    let out = temper(root, &["dynamic", "--profiles", "coverage"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert!(report.get("coverage").is_none(), "{report:#}");
 }
 
 // T13 AC3 (R20, R21): when a project selects Clang via project.cmake_args, temper builds with
