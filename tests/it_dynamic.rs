@@ -266,8 +266,7 @@ fn t14_ac4_clang_coverage_via_cmake_args() {
     }
     let project = partly_covered();
     let root = project.path();
-    let clang_cfg =
-        "[project]\ncmake_args = [\"-DCMAKE_C_COMPILER=clang\", \"-DCMAKE_CXX_COMPILER=clang++\"]\n";
+    let clang_cfg = "[project]\ncmake_args = [\"-DCMAKE_C_COMPILER=clang\", \"-DCMAKE_CXX_COMPILER=clang++\"]\n";
     fs::write(
         root.join("temper.toml"),
         format!("{clang_cfg}[dynamic]\nmin_line_coverage = 90\n"),
