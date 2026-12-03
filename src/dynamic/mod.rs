@@ -4,6 +4,7 @@
 pub mod coverage;
 pub mod ctest;
 pub mod sanitizer_log;
+pub mod valgrind;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -55,6 +56,8 @@ pub fn build_profile(profile: DynamicProfile) -> Profile {
     match profile {
         DynamicProfile::AsanUbsan => Profile::AsanUbsan,
         DynamicProfile::Tsan => Profile::Tsan,
+        DynamicProfile::Msan => Profile::Msan,
+        DynamicProfile::Valgrind => Profile::Valgrind,
         DynamicProfile::Coverage => Profile::Coverage,
     }
 }
@@ -73,9 +76,40 @@ pub fn run(ctx: &Ctx, profile: DynamicProfile) -> Result<Output> {
     let log_dir = ctx.out.join("logs").join(name);
     let with_coverage = profile == DynamicProfile::Coverage;
     let suppressions = ctest::resolve_suppressions(&ctx.project.root, &ctx.config.dynamic)?;
+    let valgrind_supp = if profile == DynamicProfile::Valgrind {
+        valgrind::resolve_suppression(&ctx.project.root, &ctx.config.dynamic)?
+    } else {
+        None
+    };
     let build = build::prepare(&build_ctx, build_profile(profile))?;
     let detected = detect_compiler(ctx.runner, &ctx.project.root, &build, &log_dir)?;
     let family = detected.as_ref().map(|(f, _)| *f);
+    if profile == DynamicProfile::Msan {
+        if let Some((f, label)) = &detected {
+            if *f != Family::Clang {
+                return Ok(Output {
+                    skipped: Some(format!("skipped: needs Clang, project compiler is {label}")),
+                    ..Output::default()
+                });
+            }
+        } else {
+            // Fake cmake in it_doctor produces no compile database or cache.
+            return Ok(Output::default());
+        }
+    }
+    if profile == DynamicProfile::Valgrind {
+        let mut output = valgrind::run(
+            ctx.runner,
+            &build,
+            &log_dir,
+            ctx.source,
+            ctx.out,
+            &ctx.config.dynamic,
+            valgrind_supp.as_deref(),
+        )?;
+        output.compiler = detected.map(|(_, label)| label);
+        return Ok(output);
+    }
     if with_coverage {
         if let Some((Family::Unknown, label)) = &detected {
             return Ok(Output {

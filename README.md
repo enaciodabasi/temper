@@ -103,13 +103,16 @@ temper static --update-baseline
 
 ### `temper dynamic`
 
-Builds and runs CTest for each selected profile (`asan-ubsan`, `tsan`, `coverage`), parses
-sanitizer reports and JUnit XML, computes GCC (`gcov`) or LLVM (`llvm-cov`) line/function coverage,
-and writes `<out>/dynamic/findings.sarif`, `<out>/dynamic/report.json`, `<out>/dynamic/report.md`,
-and `<out>/dynamic/lcov.info` (when `coverage` runs).
+Builds and runs CTest for each selected profile (`asan-ubsan`, `tsan`, `msan`, `valgrind`,
+`coverage`), parses sanitizer reports, Valgrind XML, and JUnit XML, computes GCC (`gcov`) or LLVM
+(`llvm-cov`) line/function coverage, and writes `<out>/dynamic/findings.sarif`,
+`<out>/dynamic/report.json`, `<out>/dynamic/report.md`, and `<out>/dynamic/lcov.info` (when
+`coverage` runs). `msan` requires Clang (skips on GCC projects); `valgrind` works with both GCC
+and Clang.
 
 ```sh
 temper dynamic --profiles asan-ubsan,tsan,coverage
+temper dynamic --profiles msan,valgrind
 ```
 
 ### `temper bench`
@@ -152,7 +155,7 @@ cppcheck_exclude = []                # glob patterns skipped by cppcheck only
 iwyu_args = []                       # extra arguments passed to include-what-you-use
 
 [dynamic]
-profiles = ["asan-ubsan", "tsan"]    # also supports "coverage"
+profiles = ["asan-ubsan", "tsan"]    # also supports "msan", "valgrind", "coverage"
 exclude = []                         # glob patterns excluded from coverage
 ctest_args = []                      # extra arguments passed to ctest
 test_timeout_s = 300                 # per-test timeout in seconds
@@ -160,6 +163,8 @@ test_timeout_s = 300                 # per-test timeout in seconds
 # lsan_suppressions = "lsan.supp"    # optional LSan suppression file
 # tsan_suppressions = "tsan.supp"    # optional TSan suppression file
 # ubsan_suppressions = "ubsan.supp"  # optional UBSan suppression file
+# valgrind_suppressions = "vg.supp"  # optional Valgrind suppression file
+valgrind_args = []                   # extra arguments passed to valgrind
 
 [bench]
 targets = []                # empty = auto-discover executables linking benchmark
@@ -213,6 +218,8 @@ When `GITHUB_STEP_SUMMARY` is set, `temper` appends `report.md` to it automatica
 - Coverage supports GCC (`--coverage` + `gcov`) and Clang (`-fprofile-instr-generate` +
   `llvm-profdata` + `llvm-cov`); other compilers skip the coverage profile.
 - Only Google Benchmark JSON harnesses are supported (not nanobench).
-- MSan, Valgrind, fuzzing, Bazel/Meson, HTML reports, and LLM triage are out of scope.
+- Fuzzing, Bazel/Meson, HTML reports, and LLM triage are out of scope.
+- MSan on complex C++ standard-library calls requires an MSan-instrumented `libc++` (passed via
+  `project.cmake_args`) to avoid false positives.
 - Benchmarks inside containers or shared VMs can still be noisy despite alternating rounds and
   Mann-Whitney U filtering.

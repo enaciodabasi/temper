@@ -6,8 +6,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:ERROR|WARNING): (Address|Leak|Thread)Sanitizer: (.+?)(?: on address .*| \(pid=\d+\))?$")
-        .expect("valid regex")
+    Regex::new(
+        r"(?:ERROR|WARNING): (Address|Leak|Thread|Memory)Sanitizer: (.+?)(?: on address .*| \(pid=\d+\))?$",
+    )
+    .expect("valid regex")
 });
 static UBSAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(/.+?):(\d+):(\d+): runtime error: (.+)$").expect("valid regex")
@@ -71,6 +73,7 @@ pub fn parse(text: &str) -> Vec<Report> {
             let tool = match &c[1] {
                 "Address" => "asan",
                 "Leak" => "lsan",
+                "Memory" => "msan",
                 _ => "tsan",
             };
             let kind = c[2].replace(' ', "-");
@@ -242,6 +245,22 @@ mod tests {
                 path: "/tmp/p/leak.cpp".into(),
                 line: 3,
                 column: 14
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_msan_reports() {
+        let text = "==msan_test==12==WARNING: MemorySanitizer: use-of-uninitialized-value\n    \
+                    #0 0x55a in main /tmp/p/uninit_read.cpp:5:9\n";
+        let r = &parse(text)[0];
+        assert_eq!(r.rule_id, "msan/use-of-uninitialized-value");
+        assert_eq!(
+            r.frames,
+            [Frame {
+                path: "/tmp/p/uninit_read.cpp".into(),
+                line: 5,
+                column: 9
             }]
         );
     }

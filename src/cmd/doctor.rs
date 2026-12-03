@@ -43,7 +43,12 @@ pub fn run(
         };
         let optional = if matches!(
             tool,
-            Tool::Taskset | Tool::Ccache | Tool::Sccache | Tool::ClangFormat | Tool::Iwyu
+            Tool::Taskset
+                | Tool::Ccache
+                | Tool::Sccache
+                | Tool::ClangFormat
+                | Tool::Iwyu
+                | Tool::Valgrind
         ) {
             " (optional)"
         } else {

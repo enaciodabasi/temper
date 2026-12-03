@@ -63,11 +63,12 @@ pub enum Tool {
     Taskset,
     Ccache,
     Sccache,
+    Valgrind,
 }
 
 /// Each tool with its program name and what to install to get it, in report order.
 #[rustfmt::skip]
-const TOOLS: [(Tool, &str, &str); 18] = [
+const TOOLS: [(Tool, &str, &str); 19] = [
     (Tool::Cmake, "cmake", "CMake >= 3.20"),
     (Tool::Ctest, "ctest", "CMake >= 3.20"),
     (Tool::Ninja, "ninja", "Ninja"),
@@ -86,6 +87,7 @@ const TOOLS: [(Tool, &str, &str); 18] = [
     (Tool::Taskset, "taskset", "util-linux"),
     (Tool::Ccache, "ccache", "ccache"),
     (Tool::Sccache, "sccache", "sccache"),
+    (Tool::Valgrind, "valgrind", "valgrind"),
 ];
 
 impl Tool {
@@ -174,8 +176,17 @@ pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
 
 pub fn dynamic_needs(profiles: &[DynamicProfile]) -> Vec<Need> {
     let mut needs = vec![Need::One(Tool::Cmake), Need::One(Tool::Ctest)];
-    if profiles.iter().any(|p| *p != DynamicProfile::Coverage) {
+    if profiles
+        .iter()
+        .any(|p| matches!(p, DynamicProfile::AsanUbsan | DynamicProfile::Tsan))
+    {
         needs.push(Need::AnyOf(SANITIZER_COMPILERS));
+    }
+    if profiles.contains(&DynamicProfile::Msan) {
+        needs.push(Need::One(Tool::ClangXx));
+    }
+    if profiles.contains(&DynamicProfile::Valgrind) {
+        needs.push(Need::One(Tool::Valgrind));
     }
     if profiles.contains(&DynamicProfile::Coverage) {
         needs.push(Need::AnySet(COVERAGE_SETS));

@@ -23,6 +23,8 @@ pub enum Profile {
     Static,
     AsanUbsan,
     Tsan,
+    Msan,
+    Valgrind,
     Coverage,
     Bench,
 }
@@ -41,6 +43,8 @@ impl Profile {
             Profile::Static => "static",
             Profile::AsanUbsan => "asan-ubsan",
             Profile::Tsan => "tsan",
+            Profile::Msan => "msan",
+            Profile::Valgrind => "valgrind",
             Profile::Coverage => "coverage",
             Profile::Bench => "bench",
         }
@@ -64,6 +68,14 @@ impl Profile {
                 "-O1",
             ],
             Profile::Tsan => &["-fsanitize=thread", "-g", "-O1"],
+            Profile::Msan => &[
+                "-fsanitize=memory",
+                "-fsanitize-memory-track-origins=2",
+                "-fno-omit-frame-pointer",
+                "-g",
+                "-O1",
+            ],
+            Profile::Valgrind => &["-fno-omit-frame-pointer", "-g", "-O1"],
             Profile::Coverage => &[
                 "-fprofile-instr-generate",
                 "-fcoverage-mapping",
@@ -78,8 +90,9 @@ impl Profile {
         match self {
             Profile::AsanUbsan => &["-fsanitize=address,undefined"],
             Profile::Tsan => &["-fsanitize=thread"],
+            Profile::Msan => &["-fsanitize=memory"],
             Profile::Coverage => &["-fprofile-instr-generate"],
-            Profile::Static | Profile::Bench => &[],
+            Profile::Static | Profile::Valgrind | Profile::Bench => &[],
         }
     }
 
@@ -188,6 +201,29 @@ pub fn prepare(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
             }
             // Unknown compiler (skipped by dynamic::run) or fake cmake in it_doctor.
             Some(Family::Unknown) | None => return Ok(dir),
+        }
+    } else if profile == Profile::Msan {
+        // MSan is Clang-only; probe first so non-Clang projects skip cleanly without failing CMake.
+        step(
+            ctx.runner,
+            &configure_cmd(&[], &[]),
+            &log,
+            "configure",
+            profile,
+        )?;
+        match detect_family(ctx.runner, &root, &dir)? {
+            Some(Family::Clang) => {
+                let (flags, link) = (profile.flags(), profile.link_flags());
+                step(
+                    ctx.runner,
+                    &configure_cmd(flags, link),
+                    &log,
+                    "configure",
+                    profile,
+                )?;
+                flags
+            }
+            Some(Family::Gcc | Family::Unknown) | None => return Ok(dir),
         }
     } else {
         let (flags, link) = (profile.flags(), profile.link_flags());
