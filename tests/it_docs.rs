@@ -83,6 +83,8 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "toolchain_file",
         "cmake_args",
         "generator",
+        "compiler_launcher",
+        "lcov.info",
         "tools",
         "exclude",
         "fail_on",

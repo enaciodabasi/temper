@@ -92,6 +92,10 @@ pub fn run(
         &tool_errors,
         coverage.as_ref(),
     )?;
+    if let Some(lcov) = coverage.as_ref().and_then(|c| c.lcov.as_deref()) {
+        let path = dir.join("lcov.info");
+        fs::write(&path, lcov).map_err(|e| Error::io(&path, e))?;
+    }
     eprintln!(
         "temper dynamic: {} findings; report in {}",
         findings.len(),

@@ -30,6 +30,17 @@ pub struct ProjectConfig {
     pub toolchain_file: Option<PathBuf>,
     pub cmake_args: Vec<String>,
     pub generator: Option<String>,
+    pub compiler_launcher: CompilerLauncher,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompilerLauncher {
+    #[default]
+    Auto,
+    Ccache,
+    Sccache,
+    None,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

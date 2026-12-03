@@ -102,6 +102,7 @@ preset = "dev"
 toolchain_file = "vcpkg.cmake"
 cmake_args = ["-DFOO=ON"]
 generator = "Ninja"
+compiler_launcher = "auto"
 
 [static]
 tools = ["clang-tidy", "cppcheck", "gcc-analyzer"]

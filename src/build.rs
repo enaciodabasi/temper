@@ -142,6 +142,12 @@ pub fn prepare(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
         if let Some(file) = &ctx.config.toolchain_file {
             cmd = cmd.arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", path(&root.join(file))));
         }
+        if let Some(launcher) = toolchain::compiler_launcher(ctx.config, ctx.probes) {
+            cmd = cmd.args([
+                format!("-DCMAKE_C_COMPILER_LAUNCHER={launcher}"),
+                format!("-DCMAKE_CXX_COMPILER_LAUNCHER={launcher}"),
+            ]);
+        }
         cmd = cmd.args(ctx.config.cmake_args.iter().cloned());
         cmd = cmd.args([
             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned(),

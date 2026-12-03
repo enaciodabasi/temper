@@ -40,13 +40,14 @@ pub fn load(path: &Path) -> Result<Vec<Unit>> {
     entries
         .into_iter()
         .map(|e| {
-            let args = match (e.arguments, e.command) {
+            let mut args = match (e.arguments, e.command) {
                 (Some(args), _) => args,
                 (None, Some(command)) => split(&command),
                 (None, None) => {
                     return Err(invalid(format!("no command for {}", e.file.display())));
                 }
             };
+            strip_launcher(&mut args);
             let file = normalize(&e.directory.join(&e.file));
             Ok(Unit {
                 file,
@@ -55,6 +56,20 @@ pub fn load(path: &Path) -> Result<Vec<Unit>> {
             })
         })
         .collect()
+}
+
+/// Drops a leading `ccache` or `sccache` compiler launcher wrapper so compiler probing and static
+/// analyzers see the real compiler driver as `args[0]`.
+fn strip_launcher(args: &mut Vec<String>) {
+    if args.len() >= 2 {
+        let is_launcher = Path::new(&args[0])
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| matches!(name, "ccache" | "sccache"));
+        if is_launcher {
+            args.remove(0);
+        }
+    }
 }
 
 /// The units whose source lies under `source_root` and outside every directory in `exclude`.
@@ -233,5 +248,21 @@ mod tests {
     fn missing_database_is_no_units() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(&dir.path().join("compile_commands.json")).unwrap(), []);
+    }
+
+    #[test]
+    fn strips_leading_compiler_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("compile_commands.json");
+        let text = r#"[
+            {"directory": "/src/b", "file": "../a.cpp", "arguments": ["/usr/bin/ccache", "/usr/bin/c++", "-O2", "-c", "../a.cpp"]},
+            {"directory": "/src/b", "file": "../b.cpp", "command": "sccache clang++ -g -c ../b.cpp"},
+            {"directory": "/src/b", "file": "../c.cpp", "arguments": ["/usr/bin/c++", "-c", "../c.cpp"]}
+        ]"#;
+        fs::write(&db, text).unwrap();
+        let units = load(&db).unwrap();
+        assert_eq!(units[0].args[0], "/usr/bin/c++");
+        assert_eq!(units[1].args[0], "clang++");
+        assert_eq!(units[2].args[0], "/usr/bin/c++");
     }
 }
