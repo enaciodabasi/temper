@@ -219,6 +219,7 @@ mod tests {
             units: &[unit],
             jobs: 1,
             config: &config,
+            fix: false,
         };
         (GccAnalyzer.run(&ctx).unwrap(), runner)
     }

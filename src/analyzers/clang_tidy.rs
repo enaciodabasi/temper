@@ -44,7 +44,9 @@ impl Analyzer for ClangTidy {
             (None, true) => None,
             (None, false) => Some(DEFAULT_CHECKS),
         };
-        let runs = parallel(ctx.units, ctx.jobs, |unit| {
+        // Serialize --fix runs so parallel TUs do not race when editing shared headers.
+        let jobs = if ctx.fix { 1 } else { ctx.jobs };
+        let runs = parallel(ctx.units, jobs, |unit| {
             let mut cmd = Cmd::new("clang-tidy", ctx.source).args([
                 "-p".to_owned(),
                 ctx.db_dir.to_string_lossy().into_owned(),
@@ -54,6 +56,9 @@ impl Analyzer for ClangTidy {
                 // A project's WarningsAsErrors would make findings look like tool failures (R19).
                 "--warnings-as-errors=-*".to_owned(),
             ]);
+            if ctx.fix {
+                cmd = cmd.arg("--fix");
+            }
             if let Some(checks) = checks {
                 cmd = cmd.arg(format!("--checks={checks}"));
             }
@@ -183,6 +188,7 @@ mod tests {
             units: &units,
             jobs: 1,
             config: &config,
+            fix: false,
         };
         let out = ClangTidy.run(&ctx).unwrap();
         assert_eq!(out.errors.len(), 1);

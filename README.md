@@ -91,8 +91,12 @@ untracked files and units that include a changed header via Ninja `.ninja_deps`;
 all units if a header changed without Ninja dependency data). Cannot be combined with
 `--update-baseline`.
 
+Pass `--fix` to apply automatic in-place fixes for tools that support it (`clang-format -i`,
+`clang-tidy --fix`).
+
 ```sh
-temper static --tools clang-tidy,cppcheck,gcc-analyzer --fail-on warning
+temper static --tools clang-tidy,cppcheck,gcc-analyzer,clang-format,iwyu --fail-on warning
+temper static --tools clang-format,clang-tidy --fix
 temper static --changed-since main
 temper static --update-baseline
 ```
@@ -139,12 +143,13 @@ cmake_args = []             # extra arguments passed to cmake configure
 compiler_launcher = "auto"  # "auto" | "ccache" | "sccache" | "none"
 
 [static]
-tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer"
+tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer", "clang-format", "iwyu"
 exclude = []                         # glob patterns relative to project root
 fail_on = "warning"                  # "note" | "warning" | "error"
 # clang_tidy_checks = ""             # overrides default checks
 cppcheck_args = []                   # extra arguments passed to cppcheck
 cppcheck_exclude = []                # glob patterns skipped by cppcheck only
+iwyu_args = []                       # extra arguments passed to include-what-you-use
 
 [dynamic]
 profiles = ["asan-ubsan", "tsan"]    # also supports "coverage"
@@ -208,6 +213,6 @@ When `GITHUB_STEP_SUMMARY` is set, `temper` appends `report.md` to it automatica
 - Coverage supports GCC (`--coverage` + `gcov`) and Clang (`-fprofile-instr-generate` +
   `llvm-profdata` + `llvm-cov`); other compilers skip the coverage profile.
 - Only Google Benchmark JSON harnesses are supported (not nanobench).
-- MSan, Valgrind, fuzzing, Bazel/Meson, HTML reports, auto-fix, and LLM triage are out of scope.
+- MSan, Valgrind, fuzzing, Bazel/Meson, HTML reports, and LLM triage are out of scope.
 - Benchmarks inside containers or shared VMs can still be noisy despite alternating rounds and
   Mann-Whitney U filtering.

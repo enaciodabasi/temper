@@ -23,6 +23,7 @@ pub struct Options<'a> {
     pub update_baseline: bool,
     pub fail_on: Option<Level>,
     pub changed_since: Option<&'a str>,
+    pub fix: bool,
     pub jobs: usize,
 }
 
@@ -107,6 +108,7 @@ pub fn run(
         units: &units,
         jobs: opts.jobs,
         config: &config.static_,
+        fix: opts.fix,
     };
     let (mut raw, mut tool_errors, mut tools) = (Vec::new(), Vec::new(), Vec::new());
     for &tool in opts.tools {

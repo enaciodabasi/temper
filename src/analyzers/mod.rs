@@ -1,9 +1,11 @@
 //! Static analyzers: each runs over the project's translation units and reports raw findings
 //! and per-unit tool errors (R12, R19).
 
+pub mod clang_format;
 pub mod clang_tidy;
 pub mod cppcheck;
 pub mod gcc_analyzer;
+pub mod iwyu;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -29,6 +31,9 @@ pub struct Ctx<'a> {
     pub units: &'a [Unit],
     pub jobs: usize,
     pub config: &'a StaticConfig,
+    /// When true, analyzers that support auto-fix (`clang-format`, `clang-tidy`) edit files in
+    /// place.
+    pub fix: bool,
 }
 
 #[derive(Debug, Default)]
@@ -51,6 +56,8 @@ pub fn analyzer(tool: StaticTool) -> Option<&'static dyn Analyzer> {
         StaticTool::ClangTidy => Some(&clang_tidy::ClangTidy),
         StaticTool::Cppcheck => Some(&cppcheck::Cppcheck),
         StaticTool::GccAnalyzer => Some(&gcc_analyzer::GccAnalyzer),
+        StaticTool::ClangFormat => Some(&clang_format::ClangFormat),
+        StaticTool::Iwyu => Some(&iwyu::Iwyu),
     }
 }
 

@@ -29,9 +29,10 @@ RUN : "${LLVM_VERSION:?}" "${GCC_VERSION:?}"; \
         > /etc/apt/sources.list.d/toolchain.list; \
     apt-get update; \
     apt-get install -y --no-install-recommends "clang-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION" \
-        "llvm-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev" "gcc-$GCC_VERSION" "g++-$GCC_VERSION"; \
+        "clang-format-$LLVM_VERSION" "llvm-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev" \
+        "gcc-$GCC_VERSION" "g++-$GCC_VERSION"; \
     rm -rf /var/lib/apt/lists/* /tmp/keys.gpg*; \
-    for t in clang clang++ clang-tidy llvm-profdata llvm-cov llvm-symbolizer; do \
+    for t in clang clang++ clang-tidy clang-format llvm-profdata llvm-cov llvm-symbolizer; do \
         ln -s "/usr/bin/$t-$LLVM_VERSION" "/usr/local/bin/$t"; done; \
     for t in gcc g++ gcov; do ln -s "/usr/bin/$t-$GCC_VERSION" "/usr/local/bin/$t"; done; \
     ln -s gcc /usr/local/bin/cc; ln -s g++ /usr/local/bin/c++

@@ -66,6 +66,9 @@ pub enum Command {
         /// Analyze only translation units changed since REF (and those including changed headers).
         #[arg(long, value_name = "REF")]
         changed_since: Option<String>,
+        /// Apply automatic fixes in place (supported by clang-format and clang-tidy).
+        #[arg(long)]
+        fix: bool,
     },
     /// Run the test suite under sanitizer and coverage profiles.
     Dynamic {
@@ -114,6 +117,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             update_baseline,
             fail_on,
             changed_since,
+            fix,
         } => {
             if *update_baseline && changed_since.is_some() {
                 return Err(Error::Usage(
@@ -132,6 +136,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 update_baseline: *update_baseline,
                 fail_on: *fail_on,
                 changed_since: changed_since.as_deref(),
+                fix: *fix,
                 jobs,
             };
             cmd::r#static::run(&project, &config, &probes, &out, &runner, &opts)
