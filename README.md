@@ -167,7 +167,8 @@ threshold_pct = 5.0         # minimum relative delta (%) to classify
 | `1` | Gate failed (new static/dynamic findings, coverage below threshold, or benchmark regression) |
 | `2` | Usage or configuration error (bad CLI flags, missing `CMakeLists.txt`, invalid `temper.toml`) |
 | `3` | Environment, tool, or build error (missing tool, CMake failure, missing flags, analyzer crash) |
-| `130` | Interrupted by `SIGINT` / `SIGTERM` after cleaning up child processes and temporary worktrees |
+| `130` | Interrupted by `SIGINT` after cleaning up child processes and temporary worktrees |
+| `143` | Terminated by `SIGTERM` after cleaning up child processes and temporary worktrees |
 
 ## GitHub Actions example
 

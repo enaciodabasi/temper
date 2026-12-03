@@ -295,10 +295,7 @@ fn ac2_ac5_dirty_working_tree_warns_and_added_does_not_gate() {
     );
     fs::write(root.join("sum_bench.cpp"), src).unwrap();
 
-    let out = temper(
-        root,
-        &["bench", "--base", "HEAD", "--filter", "BM_Extra|BM_Sum/64"],
-    );
+    let out = temper(root, &["bench", "--base", "HEAD", "--filter", "BM_Extra"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(

@@ -1,23 +1,21 @@
 //! `temper static`: builds the `static` profile, runs the analyzers over the project units,
 //! and gates on new findings (R12, R13, R15, R17, R18, R19, R32, R33).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
 
 use crate::analyzers::{self, Ctx};
 use crate::baseline::Baseline;
 use crate::build::{self, Profile};
+use crate::cmd;
 use crate::compdb;
 use crate::config::{Config, Level, StaticTool};
 use crate::error::{Error, Result, Verdict};
 use crate::exec::Runner;
 use crate::findings::{self, Scope};
 use crate::project::Project;
-use crate::report::{self, Report};
-use crate::sarif::{self, ToolInfo};
-use crate::toolchain::{Probes, Status, Tool};
+use crate::sarif::ToolInfo;
+use crate::toolchain::{Probes, Status};
 
 pub struct Options<'a> {
     pub tools: &'a [StaticTool],
@@ -29,16 +27,16 @@ pub struct Options<'a> {
 pub fn run(
     project: &Project,
     config: &Config,
+    probes: &Probes,
     out: &Path,
     runner: &(dyn Runner + Sync),
     opts: &Options,
 ) -> Result<Verdict> {
-    let probes = Probes::run(runner, &project.root, Tool::all())?;
     let build_ctx = build::Ctx {
         runner,
         project,
         config: &config.project,
-        probes: &probes,
+        probes,
         out,
         jobs: opts.jobs,
     };
@@ -112,26 +110,16 @@ pub fn run(
         findings::gate(&findings, opts.fail_on.unwrap_or(config.static_.fail_on))
     };
 
-    fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    sarif::write(&dir.join("findings.sarif"), &tools, &findings, &source)?;
-    let environment = BTreeMap::from([
-        ("os".to_owned(), std::env::consts::OS.to_owned()),
-        ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
-        ("temper".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
-    ]);
-    let report = Report {
-        command: "static",
+    cmd::write_findings_report(
+        "static",
+        &out,
+        &source,
         verdict,
-        tools: &tools,
-        environment: &environment,
-        findings: &findings,
-        tool_errors: &tool_errors,
-        generated_at: &report::timestamp(SystemTime::now()),
-        coverage: None,
-        benchmarks: None,
-        comparison: None,
-    };
-    report.write(&out, report::step_summary().as_deref())?;
+        &tools,
+        &findings,
+        &tool_errors,
+        None,
+    )?;
     let new = findings
         .iter()
         .filter(|f| f.state == findings::State::New)

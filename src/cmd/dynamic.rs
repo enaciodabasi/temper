@@ -1,39 +1,37 @@
 //! `temper dynamic`: runs the test suite under each enabled profile and gates on sanitizer
 //! reports and failed tests (R15, R20, R21, R22, R23, R32, R33).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
+use crate::cmd;
 use crate::config::{Config, DynamicProfile, Level};
 use crate::dynamic::{self, Ctx};
 use crate::error::{Error, Result, Verdict};
 use crate::exec::Runner;
 use crate::findings::{self, Finding, RawFinding, Scope, State};
 use crate::project::Project;
-use crate::report::{self, Report};
-use crate::sarif::{self, ToolInfo};
-use crate::toolchain::{Probes, Tool};
+use crate::sarif::ToolInfo;
+use crate::toolchain::Probes;
 
 pub fn run(
     project: &Project,
     config: &Config,
+    probes: &Probes,
     out: &Path,
     runner: &dyn Runner,
     profiles: &[DynamicProfile],
     jobs: usize,
 ) -> Result<Verdict> {
-    let probes = Probes::run(runner, &project.root, Tool::all())?;
     let canonical = |p: &Path| fs::canonicalize(p).map_err(|e| Error::io(p, e));
     let (source, out) = (canonical(&project.source_dir)?, canonical(out)?);
     let ctx = Ctx {
         runner,
         project,
         config,
-        probes: &probes,
+        probes,
         source: &source,
         out: &out,
         jobs,
@@ -84,26 +82,16 @@ pub fn run(
     }
 
     let dir = out.join("dynamic");
-    fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    sarif::write(&dir.join("findings.sarif"), &tools, &findings, &source)?;
-    let environment = BTreeMap::from([
-        ("os".to_owned(), std::env::consts::OS.to_owned()),
-        ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
-        ("temper".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
-    ]);
-    let report = Report {
-        command: "dynamic",
+    cmd::write_findings_report(
+        "dynamic",
+        &out,
+        &source,
         verdict,
-        tools: &tools,
-        environment: &environment,
-        findings: &findings,
-        tool_errors: &tool_errors,
-        generated_at: &report::timestamp(SystemTime::now()),
-        coverage: coverage.as_ref(),
-        benchmarks: None,
-        comparison: None,
-    };
-    report.write(&out, report::step_summary().as_deref())?;
+        &tools,
+        &findings,
+        &tool_errors,
+        coverage.as_ref(),
+    )?;
     eprintln!(
         "temper dynamic: {} findings; report in {}",
         findings.len(),

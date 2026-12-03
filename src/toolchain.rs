@@ -107,14 +107,6 @@ pub enum Need {
 }
 
 impl Need {
-    fn all_tools(&self) -> Vec<Tool> {
-        match self {
-            Need::One(t) => vec![*t],
-            Need::AnyOf(ts) => ts.to_vec(),
-            Need::AnySet(sets) => sets.iter().flat_map(|s| s.iter().copied()).collect(),
-        }
-    }
-
     /// The missing-tool message, naming the subcommands that need it and how to get it.
     pub fn message(&self, needed_by: &[&str]) -> String {
         let mut packages: Vec<&str> = match self {
@@ -250,16 +242,22 @@ impl Probes {
     }
 }
 
-/// Fails with exit 3, naming every missing tool, when `subcommand` cannot run (R9).
-pub fn require(runner: &dyn Runner, cwd: &Path, subcommand: &str, needs: &[Need]) -> Result<()> {
-    let probes = Probes::run(runner, cwd, needs.iter().flat_map(|n| n.all_tools()))?;
+/// Probes all known tools once and fails with exit 3, naming every missing tool, when
+/// `subcommand` cannot run (R9). Returns the probes so the subcommand does not re-probe.
+pub fn require(
+    runner: &dyn Runner,
+    cwd: &Path,
+    subcommand: &str,
+    needs: &[Need],
+) -> Result<Probes> {
+    let probes = Probes::run(runner, cwd, Tool::all())?;
     let messages: Vec<_> = probes
         .unmet(needs)
         .iter()
         .map(|n| n.message(&[subcommand]))
         .collect();
     if messages.is_empty() {
-        Ok(())
+        Ok(probes)
     } else {
         Err(Error::Environment(messages.join("\n")))
     }

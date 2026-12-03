@@ -182,6 +182,7 @@ impl Report<'_> {
             let rows = comparison.iter().map(|v| {
                 vec![
                     v.benchmark.clone(),
+                    v.executable.clone(),
                     fmt_ns(v.median_base),
                     fmt_ns(v.median_head),
                     v.delta_pct
@@ -190,7 +191,15 @@ impl Report<'_> {
                     v.class.as_str().to_owned(),
                 ]
             });
-            let header = ["Benchmark", "Base", "Head", "Delta", "p-value", "Class"];
+            let header = [
+                "Benchmark",
+                "Executable",
+                "Base",
+                "Head",
+                "Delta",
+                "p-value",
+                "Class",
+            ];
             table(&mut md, &header, rows);
         }
         if !self.findings.is_empty() {
@@ -250,6 +259,15 @@ impl Report<'_> {
         }
         Ok(())
     }
+}
+
+/// Base environment metadata shared by every subcommand report.
+pub fn base_environment() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("os".to_owned(), std::env::consts::OS.to_owned()),
+        ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
+        ("temper".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
+    ])
 }
 
 /// Appends a Markdown table; cell text is escaped so it cannot break the row.

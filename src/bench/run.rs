@@ -60,6 +60,10 @@ pub fn run(
         )));
     }
     let text = fs::read_to_string(results).map_err(|e| Error::io(results, e))?;
+    // Google Benchmark exits 0 with a 0-byte JSON file when --benchmark_filter matches nothing.
+    if opts.filter.is_some() && text.trim().is_empty() {
+        return Ok((Vec::new(), None));
+    }
     parse(&text, &name).map_err(|e| {
         Error::Environment(format!(
             "benchmark executable {name} wrote unreadable results to {}: {e}",
@@ -200,6 +204,22 @@ mod tests {
         assert!(
             err.to_string().contains("crash_bench wrote unreadable"),
             "{err}"
+        );
+
+        // 0-match --filter writes an empty file and succeeds with zero samples.
+        fs::write(&results, "").unwrap();
+        let filtered = Options {
+            repetitions: 1,
+            filter: Some("BM_Missing"),
+            cpu: None,
+        };
+        let ok = FakeRunner::new([Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })]);
+        assert_eq!(
+            run(&ok, &exe, &results, dir.path(), &filtered).unwrap(),
+            (Vec::new(), None)
         );
     }
 }

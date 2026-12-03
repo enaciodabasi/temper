@@ -21,9 +21,9 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
-    /// Interrupted by SIGINT or SIGTERM.
+    /// Interrupted by SIGINT (130) or SIGTERM (143).
     #[error("interrupted")]
-    Interrupted,
+    Interrupted(u8),
 }
 
 impl Error {
@@ -34,12 +34,12 @@ impl Error {
         }
     }
 
-    /// The process exit code for this error (R4): 2 usage or config, 3 environment, 130 interrupt.
+    /// The process exit code for this error (R4): 2 usage or config, 3 environment, 130/143 signal.
     pub fn exit_code(&self) -> u8 {
         match self {
             Error::Usage(_) | Error::Config(_) => 2,
             Error::Environment(_) | Error::Io { .. } => 3,
-            Error::Interrupted => 130,
+            Error::Interrupted(code) => *code,
         }
     }
 }
@@ -77,6 +77,7 @@ mod tests {
             Error::io("p", std::io::ErrorKind::NotFound.into()).exit_code(),
             3
         );
-        assert_eq!(Error::Interrupted.exit_code(), 130);
+        assert_eq!(Error::Interrupted(130).exit_code(), 130);
+        assert_eq!(Error::Interrupted(143).exit_code(), 143);
     }
 }

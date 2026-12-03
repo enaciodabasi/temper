@@ -111,7 +111,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             fail_on,
         } => {
             let tools = pick(tools, &config.static_.tools);
-            toolchain::require(
+            let probes = toolchain::require(
                 &runner,
                 &project.root,
                 "static",
@@ -123,26 +123,27 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 fail_on: *fail_on,
                 jobs,
             };
-            cmd::r#static::run(&project, &config, &out, &runner, &opts)
+            cmd::r#static::run(&project, &config, &probes, &out, &runner, &opts)
         }
         Command::Dynamic { profiles } => {
             let profiles = pick(profiles, &config.dynamic.profiles);
             let needs = toolchain::dynamic_needs(profiles);
-            toolchain::require(&runner, &project.root, "dynamic", &needs)?;
-            cmd::dynamic::run(&project, &config, &out, &runner, profiles, jobs)
+            let probes = toolchain::require(&runner, &project.root, "dynamic", &needs)?;
+            cmd::dynamic::run(&project, &config, &probes, &out, &runner, profiles, jobs)
         }
         Command::Bench { base, head, filter } => {
             if base.is_none() && head.is_some() {
                 return Err(Error::Usage("--head requires --base".into()));
             }
-            toolchain::require(&runner, &project.root, "bench", &toolchain::bench_needs())?;
+            let probes =
+                toolchain::require(&runner, &project.root, "bench", &toolchain::bench_needs())?;
             let opts = cmd::bench::Options {
                 base: base.as_deref(),
                 head: head.as_deref(),
                 filter: filter.as_deref(),
                 jobs,
             };
-            cmd::bench::run(&project, &config, &out, &runner, &opts)
+            cmd::bench::run(&project, &config, &probes, &out, &runner, &opts)
         }
     }
 }

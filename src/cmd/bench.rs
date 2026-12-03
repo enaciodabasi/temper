@@ -18,7 +18,7 @@ use crate::exec::{self, Cmd, Runner};
 use crate::project::Project;
 use crate::report::{self, Report};
 use crate::sarif::ToolInfo;
-use crate::toolchain::{Probes, Tool};
+use crate::toolchain::Probes;
 
 /// Command-line options for `temper bench`.
 pub struct Options<'a> {
@@ -31,15 +31,15 @@ pub struct Options<'a> {
 pub fn run(
     project: &Project,
     config: &Config,
+    probes: &Probes,
     out: &Path,
     runner: &dyn Runner,
     opts: &Options<'_>,
 ) -> Result<Verdict> {
-    let probes = Probes::run(runner, &project.root, Tool::all())?;
     let out = fs::canonicalize(out).map_err(|e| Error::io(out, e))?;
     match opts.base {
-        None => run_head_only(project, config, &probes, &out, runner, opts),
-        Some(base_ref) => run_compare(project, config, &probes, &out, runner, opts, base_ref),
+        None => run_head_only(project, config, probes, &out, runner, opts),
+        Some(base_ref) => run_compare(project, config, probes, &out, runner, opts, base_ref),
     }
 }
 
@@ -154,8 +154,8 @@ fn run_compare(
     let (mut base_samples, mut head_samples) = (Vec::<Sample>::new(), Vec::<Sample>::new());
     let mut version = None;
     for round in 1..=config.bench.rounds.get() {
-        if exec::is_interrupted() {
-            return Err(Error::Interrupted);
+        if let Some(err) = exec::interrupted_error() {
+            return Err(err);
         }
         let order = if round % 2 == 1 {
             [Side::Base, Side::Head]
@@ -289,7 +289,7 @@ fn probe_noise_and_cpu(
     let cpu = match config.bench.cpu {
         Some(c) => match runner.run(&Cmd::new("taskset", out).arg("--version")) {
             Ok(o) if o.success() => Some(c),
-            Err(Error::Interrupted) => return Err(Error::Interrupted),
+            Err(err @ Error::Interrupted(_)) => return Err(err),
             _ => {
                 eprintln!("temper bench: warning: taskset not found; runs are not pinned to a CPU");
                 None
@@ -305,11 +305,7 @@ fn environment(
     configured_cpu: Option<u32>,
     effective_cpu: Option<u32>,
 ) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::from([
-        ("os".to_owned(), std::env::consts::OS.to_owned()),
-        ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
-        ("temper".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
-    ]);
+    let mut env = report::base_environment();
     env.extend(noise.environment());
     let pinning = match (configured_cpu, effective_cpu) {
         (_, Some(c)) => format!("cpu {c}"),

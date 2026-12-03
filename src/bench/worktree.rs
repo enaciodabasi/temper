@@ -180,7 +180,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = FakeRunner::new([
             ok("abcdef1234567890abcdef1234567890abcdef12\n"),
-            Err(Error::Interrupted),
+            Err(Error::Interrupted(130)),
             ok(""),
             ok(""),
         ]);

@@ -22,18 +22,34 @@ const POLL: Duration = Duration::from_millis(10);
 /// open must not hang temper.
 const PIPE_GRACE: Duration = Duration::from_secs(1);
 
-static INTERRUPTED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static SIGINT_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static SIGTERM_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
-/// Shared flag set by the SIGINT/SIGTERM signal handler.
-pub fn interrupt_flag() -> Arc<AtomicBool> {
-    Arc::clone(INTERRUPTED.get_or_init(|| Arc::new(AtomicBool::new(false))))
+/// Shared flags set by the SIGINT (exit 130) and SIGTERM (exit 143) handlers.
+pub fn signal_flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+    (
+        Arc::clone(SIGINT_FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))),
+        Arc::clone(SIGTERM_FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))),
+    )
+}
+
+/// Returns `Some(Error::Interrupted(code))` once SIGINT (130) or SIGTERM (143) has been received.
+pub fn interrupted_error() -> Option<Error> {
+    if SIGTERM_FLAG
+        .get()
+        .is_some_and(|f| f.load(Ordering::Relaxed))
+    {
+        Some(Error::Interrupted(143))
+    } else if SIGINT_FLAG.get().is_some_and(|f| f.load(Ordering::Relaxed)) {
+        Some(Error::Interrupted(130))
+    } else {
+        None
+    }
 }
 
 /// True once SIGINT or SIGTERM has been received.
 pub fn is_interrupted() -> bool {
-    INTERRUPTED
-        .get()
-        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    interrupted_error().is_some()
 }
 
 /// One external command: a program and its argument vector.
@@ -151,8 +167,10 @@ impl ProcessRunner {
 
 impl Runner for ProcessRunner {
     fn run(&self, cmd: &Cmd) -> Result<Output> {
-        if !cmd.ignore_interrupt && is_interrupted() {
-            return Err(Error::Interrupted);
+        if !cmd.ignore_interrupt {
+            if let Some(err) = interrupted_error() {
+                return Err(err);
+            }
         }
         let start = Instant::now();
         let result = execute(cmd);
@@ -161,7 +179,7 @@ impl Runner for ProcessRunner {
             Ok(out) => out
                 .status
                 .map_or_else(|| "signal".to_owned(), |c| c.to_string()),
-            Err(Error::Interrupted) => "interrupted".to_owned(),
+            Err(Error::Interrupted(_)) => "interrupted".to_owned(),
             Err(_) => "not-started".to_owned(),
         };
         let logged = self.append_log(cmd, start.elapsed(), &status);
@@ -196,7 +214,7 @@ fn execute(cmd: &Cmd) -> Result<Output> {
         timed_out,
     };
     if interrupted {
-        return Err(Error::Interrupted);
+        return Err(interrupted_error().unwrap_or(Error::Interrupted(130)));
     }
     Ok(output)
 }
@@ -207,7 +225,8 @@ fn wait(
     ignore_interrupt: bool,
 ) -> std::io::Result<(ExitStatus, bool, bool)> {
     let deadline = timeout.map(|limit| Instant::now() + limit);
-    let check_interrupt = !ignore_interrupt && INTERRUPTED.get().is_some();
+    let check_interrupt =
+        !ignore_interrupt && (SIGINT_FLAG.get().is_some() || SIGTERM_FLAG.get().is_some());
     if deadline.is_none() && !check_interrupt {
         return Ok((child.wait()?, false, false));
     }
