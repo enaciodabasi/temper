@@ -133,14 +133,23 @@ pub fn no_tests(output: &str) -> bool {
     output.contains("No tests were found")
 }
 
-/// The failed tests in CTest's JUnit output, with CTest's failure message.
-pub fn failed_tests(junit: &str) -> std::result::Result<Vec<(String, String)>, quick_xml::Error> {
+/// One failed `<testcase>` from CTest's JUnit XML, with its failure message and `<system-out>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTest {
+    pub name: String,
+    pub message: String,
+    pub output: String,
+}
+
+/// The failed tests in CTest's JUnit output, with CTest's failure message and `<system-out>`.
+pub fn failed_tests(junit: &str) -> std::result::Result<Vec<FailedTest>, quick_xml::Error> {
     let mut reader = Reader::from_str(junit);
     let mut failed = Vec::new();
-    let mut current: Option<String> = None;
+    let mut current: Option<FailedTest> = None;
+    let mut in_sysout = false;
     loop {
         match reader.read_event()? {
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "testcase" => {
+            Event::Start(e) if e.name().as_ref() == "testcase" => {
                 let attr = |n| {
                     e.try_get_attribute(n).ok().flatten().and_then(|a| {
                         a.normalized_value(XmlVersion::Implicit1_0)
@@ -148,21 +157,77 @@ pub fn failed_tests(junit: &str) -> std::result::Result<Vec<(String, String)>, q
                             .map(|v| v.into_owned())
                     })
                 };
-                current = attr("name").filter(|_| attr("status").as_deref() == Some("fail"));
+                current = attr("name")
+                    .filter(|_| attr("status").as_deref() == Some("fail"))
+                    .map(|name| FailedTest {
+                        name,
+                        message: "Failed".into(),
+                        output: String::new(),
+                    });
             }
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "failure" => {
-                if let Some(name) = current.take() {
-                    let message = e.try_get_attribute("message").ok().flatten().and_then(|a| {
+            Event::Empty(e) if e.name().as_ref() == "testcase" => {
+                let attr = |n| {
+                    e.try_get_attribute(n).ok().flatten().and_then(|a| {
                         a.normalized_value(XmlVersion::Implicit1_0)
                             .ok()
                             .map(|v| v.into_owned())
+                    })
+                };
+                if let Some(name) =
+                    attr("name").filter(|_| attr("status").as_deref() == Some("fail"))
+                {
+                    failed.push(FailedTest {
+                        name,
+                        message: "Failed".into(),
+                        output: String::new(),
                     });
-                    failed.push((name, message.unwrap_or_else(|| "Failed".into())));
                 }
             }
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "failure" => {
+                if let Some(test) = current.as_mut() {
+                    if let Some(msg) = e.try_get_attribute("message").ok().flatten().and_then(|a| {
+                        a.normalized_value(XmlVersion::Implicit1_0)
+                            .ok()
+                            .map(|v| v.into_owned())
+                    }) {
+                        test.message = msg;
+                    }
+                }
+            }
+            Event::Start(e) if e.name().as_ref() == "system-out" && current.is_some() => {
+                in_sysout = true;
+            }
+            Event::Text(e) if in_sysout => {
+                if let Some(test) = current.as_mut() {
+                    test.output.push_str(e.as_ref());
+                }
+            }
+            Event::CData(e) if in_sysout => {
+                if let Some(test) = current.as_mut() {
+                    test.output.push_str(e.as_ref());
+                }
+            }
+            Event::GeneralRef(e) if in_sysout => {
+                if let Some(test) = current.as_mut() {
+                    let s = match e.as_ref() {
+                        "lt" => "<",
+                        "gt" => ">",
+                        "amp" => "&",
+                        "quot" => "\"",
+                        "apos" => "'",
+                        _ => "",
+                    };
+                    test.output.push_str(s);
+                }
+            }
+            Event::End(e) if e.name().as_ref() == "system-out" => {
+                in_sysout = false;
+            }
             Event::End(e) if e.name().as_ref() == "testcase" => {
-                // A failed test without a <failure> element.
-                failed.extend(current.take().map(|name| (name, "Failed".to_owned())));
+                in_sysout = false;
+                if let Some(test) = current.take() {
+                    failed.push(test);
+                }
             }
             Event::Eof => break,
             _ => {}
@@ -246,15 +311,23 @@ mod tests {
     #[test]
     fn r22_reads_failed_tests_from_junit() {
         let junit = r#"<testsuite tests="3" failures="2">
-            <testcase name="use_after_free" status="fail"><failure message="Failed"/><system-out></system-out></testcase>
+            <testcase name="use_after_free" status="fail"><failure message="Failed"/><system-out>err &lt;1&gt;</system-out></testcase>
             <testcase name="overflow" status="run"><system-out></system-out></testcase>
             <testcase name="slow" status="fail"><failure message="Timeout"/></testcase>
         </testsuite>"#;
         assert_eq!(
             failed_tests(junit).unwrap(),
             [
-                ("use_after_free".into(), "Failed".into()),
-                ("slow".into(), "Timeout".into())
+                FailedTest {
+                    name: "use_after_free".into(),
+                    message: "Failed".into(),
+                    output: "err <1>".into(),
+                },
+                FailedTest {
+                    name: "slow".into(),
+                    message: "Timeout".into(),
+                    output: String::new(),
+                },
             ]
         );
     }
