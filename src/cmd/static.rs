@@ -123,17 +123,22 @@ pub fn run(
             continue;
         };
         let mut skipped = None;
+        let mut detected_version = None;
         if !units.is_empty() {
             let output = analyzer.run(&ctx)?;
             raw.extend(output.findings);
             tool_errors.extend(output.errors);
             skipped = output.skipped;
+            detected_version = output.version;
         }
         // A skipped analyzer shows why in place of its version.
-        let version = skipped.unwrap_or_else(|| match probes.status(analyzer.tool()) {
-            Status::Found(Some(v)) => v.to_string(),
-            _ => "unknown".to_owned(),
-        });
+        let version =
+            skipped
+                .or(detected_version)
+                .unwrap_or_else(|| match probes.status(analyzer.tool()) {
+                    Status::Found(Some(v)) => v.to_string(),
+                    _ => "unknown".to_owned(),
+                });
         tools.push(ToolInfo {
             name: analyzer.name().into(),
             version,

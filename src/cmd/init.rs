@@ -195,7 +195,9 @@ fn render_config(d: &Detection) -> String {
     out.push_str("[static]\n");
     out.push_str(&format!("tools = {}\n", format_str_array(&d.static_tools)));
     if !d.has_clang_format_file {
-        out.push_str("# Also available: \"clang-format\", \"iwyu\", \"gcc-analyzer\"\n");
+        out.push_str(
+            "# Also available: \"clang-format\", \"iwyu\", \"gcc-analyzer\", \"compiler-warnings\"\n",
+        );
     }
     out.push_str(&format!("exclude = {}\n", format_owned_array(&d.excludes)));
     out.push_str("fail_on = \"warning\"\n\n");

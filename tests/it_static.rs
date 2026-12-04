@@ -633,3 +633,184 @@ fn clang_tidy_cache_hits_and_invalidates_on_header_change() {
         "expected exactly 1 re-run for null.cpp:\n{log3}"
     );
 }
+
+#[test]
+fn compiler_warnings_ratchets_with_baseline_across_incremental_runs() {
+    if !have_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.20)\n\
+         project(warn_demo LANGUAGES CXX)\n\
+         add_executable(warn_demo warn.cpp)\n",
+    )
+    .unwrap();
+    let initial_src = "\
+#include <cstddef>
+int foo(int a, std::size_t b) {
+    int unused_var = 42;
+    if (a < b) {
+        return 1;
+    }
+    return 0;
+}
+int main() { return foo(1, 2); }
+";
+    fs::write(root.join("warn.cpp"), initial_src).unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        "[static]\n\
+         tools = [\"compiler-warnings\"]\n\
+         compiler_warning_flags = [\"-Wall\", \"-Wextra\"]\n",
+    )
+    .unwrap();
+
+    // Run 1: captures -Wunused-variable and -Wsign-compare and fails the gate (exit 1).
+    let summary = root.join("summary.md");
+    let out1 = temper(root, &["static"], &summary);
+    let stderr1 = String::from_utf8_lossy(&out1.stderr);
+    assert_eq!(out1.status.code(), Some(1), "{stderr1}");
+    let rep1 = report(root);
+    assert_eq!(rep1["tool_errors"].as_array().unwrap().len(), 0, "{rep1:#}");
+    let rules1: Vec<_> = rep1["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            format!(
+                "{}:{}:{}",
+                f["tool"].as_str().unwrap(),
+                f["rule_id"].as_str().unwrap(),
+                f["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    for want in [
+        "compiler-warnings:-Wunused-variable:new",
+        "compiler-warnings:-Wsign-compare:new",
+    ] {
+        assert!(rules1.iter().any(|r| r == want), "{want} not in {rules1:?}");
+    }
+
+    // Run 2: --update-baseline writes .temper/baseline.json and exits 0.
+    let out2 = temper(root, &["static", "--update-baseline"], &summary);
+    assert_eq!(
+        out2.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(root.join(".temper/baseline.json").is_file());
+
+    // Run 3: incremental build with no changes still captures warnings, marks them baselined, exits 0.
+    let out3 = temper(root, &["static"], &summary);
+    assert_eq!(
+        out3.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+    let rep3 = report(root);
+    let findings3 = rep3["findings"].as_array().unwrap();
+    assert!(findings3.len() >= 2, "{rep3:#}");
+    assert!(
+        findings3
+            .iter()
+            .all(|f| f["state"].as_str() == Some("baselined")),
+        "{rep3:#}"
+    );
+
+    // Run 4: adding a new warning fails the gate with only the new warning marked "new".
+    let updated_src = "\
+#include <cstddef>
+int foo(int a, std::size_t b) {
+    int unused_var = 42;
+    int newly_added = 7;
+    if (a < b) {
+        return 1;
+    }
+    return 0;
+}
+int main() { return foo(1, 2); }
+";
+    fs::write(root.join("warn.cpp"), updated_src).unwrap();
+    let out4 = temper(root, &["static"], &summary);
+    assert_eq!(
+        out4.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out4.stderr)
+    );
+    let rep4 = report(root);
+    let new_findings: Vec<_> = rep4["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["state"].as_str() == Some("new"))
+        .collect();
+    assert_eq!(new_findings.len(), 1, "{rep4:#}");
+    assert_eq!(
+        new_findings[0]["rule_id"].as_str(),
+        Some("-Wunused-variable")
+    );
+    assert!(
+        new_findings[0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("newly_added"),
+        "{rep4:#}"
+    );
+}
+
+#[test]
+fn compiler_warnings_works_with_clang() {
+    if !have_tools() || Command::new("clang++").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.20)\n\
+         project(clang_warn LANGUAGES CXX)\n\
+         add_executable(clang_warn main.cpp)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.cpp"),
+        "int main() { int dead = 1; return 0; }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        "[project]\n\
+         cmake_args = [\"-DCMAKE_CXX_COMPILER=clang++\"]\n\
+         [static]\n\
+         tools = [\"compiler-warnings\"]\n\
+         compiler_warning_flags = [\"-Wall\"]\n",
+    )
+    .unwrap();
+
+    let out = temper(root, &["static"], &root.join("summary.md"));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rep = report(root);
+    assert_eq!(rep["tool_errors"].as_array().unwrap().len(), 0, "{rep:#}");
+    let tool_version = rep["tools"][0]["version"].as_str().unwrap_or_default();
+    assert!(tool_version.contains("clang++"), "{rep:#}");
+    assert!(
+        rep["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule_id"].as_str() == Some("-Wunused-variable")),
+        "{rep:#}"
+    );
+}

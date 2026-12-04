@@ -132,7 +132,7 @@ Pass `--fix` to apply automatic in-place fixes for tools that support it (`clang
 `clang-tidy --fix`).
 
 ```sh
-temper static --tools clang-tidy,cppcheck,gcc-analyzer,clang-format,iwyu --fail-on warning
+temper static --tools clang-tidy,cppcheck,gcc-analyzer,clang-format,iwyu,compiler-warnings --fail-on warning
 temper static --tools clang-format,clang-tidy --fix
 temper static --changed-since main
 temper static --update-baseline
@@ -268,7 +268,7 @@ cmake_args = []             # extra arguments passed to cmake configure
 compiler_launcher = "auto"  # "auto" | "ccache" | "sccache" | "none"
 
 [static]
-tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer", "clang-format", "iwyu"
+tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer", "clang-format", "iwyu", "compiler-warnings"
 exclude = []                         # glob patterns relative to project root
 fail_on = "warning"                  # "note" | "warning" | "error"
 # clang_tidy_checks = ""             # overrides default checks
@@ -276,6 +276,7 @@ clang_tidy_cache = true              # content-addressed per-TU cache (requires 
 cppcheck_args = []                   # extra arguments passed to cppcheck
 cppcheck_exclude = []                # glob patterns skipped by cppcheck only
 iwyu_args = []                       # extra arguments passed to include-what-you-use
+compiler_warning_flags = []          # extra warning flags for compiler-warnings (e.g. ["-Wall", "-Wextra"])
 
 [dynamic]
 profiles = ["asan-ubsan", "tsan"]    # also supports "msan", "valgrind", "coverage"

@@ -126,6 +126,7 @@ pub struct StaticConfig {
     pub cppcheck_args: Vec<String>,
     pub cppcheck_exclude: Vec<String>,
     pub iwyu_args: Vec<String>,
+    pub compiler_warning_flags: Vec<String>,
 }
 
 impl Default for StaticConfig {
@@ -139,6 +140,7 @@ impl Default for StaticConfig {
             cppcheck_args: Vec::new(),
             cppcheck_exclude: Vec::new(),
             iwyu_args: Vec::new(),
+            compiler_warning_flags: Vec::new(),
         }
     }
 }
@@ -297,6 +299,7 @@ pub enum StaticTool {
     GccAnalyzer,
     ClangFormat,
     Iwyu,
+    CompilerWarnings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, ValueEnum)]

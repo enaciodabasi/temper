@@ -3,6 +3,7 @@
 
 pub mod clang_format;
 pub mod clang_tidy;
+pub mod compiler_warnings;
 pub mod cppcheck;
 pub mod gcc_analyzer;
 pub mod iwyu;
@@ -46,6 +47,8 @@ pub struct Output {
     pub errors: Vec<ToolError>,
     /// Why the analyzer did not run, shown in place of its version in the report.
     pub skipped: Option<String>,
+    /// Optional tool version override reported by the analyzer itself (e.g. probed compiler).
+    pub version: Option<String>,
 }
 
 pub trait Analyzer: Sync {
@@ -62,6 +65,7 @@ pub fn analyzer(tool: StaticTool) -> Option<&'static dyn Analyzer> {
         StaticTool::GccAnalyzer => Some(&gcc_analyzer::GccAnalyzer),
         StaticTool::ClangFormat => Some(&clang_format::ClangFormat),
         StaticTool::Iwyu => Some(&iwyu::Iwyu),
+        StaticTool::CompilerWarnings => Some(&compiler_warnings::CompilerWarnings),
     }
 }
 

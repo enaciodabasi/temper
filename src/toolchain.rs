@@ -186,6 +186,7 @@ pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
         StaticTool::GccAnalyzer => Need::One(Tool::Gxx),
         StaticTool::ClangFormat => Need::One(Tool::ClangFormat),
         StaticTool::Iwyu => Need::One(Tool::Iwyu),
+        StaticTool::CompilerWarnings => Need::AnyOf(SANITIZER_COMPILERS),
     });
     std::iter::once(Need::One(Tool::Cmake))
         .chain(analyzers)
