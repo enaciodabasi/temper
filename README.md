@@ -49,12 +49,22 @@ docker build -f docker/Dockerfile \
   $(sed -E '/^(#|$)/d; s/^/--build-arg /' docker/versions.env) \
   -t temper .
 
+# Or run transparently from the host with bind mounts, seccomp=unconfined, and UID mapping:
+temper --docker doctor
+temper --docker check
+temper --docker-image temper static
+
+# Equivalent manual docker invocation:
 docker run --rm --security-opt seccomp=unconfined \
   -v "$PWD:/src:ro" -v "$PWD/.temper/out:/out" \
   temper temper -C /src --out /out doctor
 ```
 
-`--security-opt seccomp=unconfined` is needed when running the `tsan` profile.
+`--docker` mounts the project root read-only (`/work:ro`, or read-write for `init`, `--fix`,
+`--update-baseline`, and `--base`), mounts the output directory at `/out`, passes
+`--security-opt seccomp=unconfined` (needed for `tsan`), and maps `--user <uid>:<gid>` on Unix so
+build artifacts and mode-0600 sanitizer logs remain owned by the host user. Set `TEMPER_IMAGE` or
+pass `--docker-image IMAGE` to override the default `temper` image.
 
 ## Quick start
 
@@ -81,6 +91,8 @@ Global flags (accepted before or after the subcommand):
 - `--jobs N` — parallel jobs (default: available CPUs)
 - `--config FILE` — configuration file (default: `<DIR>/temper.toml`)
 - `-v` / `--verbose` — increase verbosity
+- `--docker` — run inside the pinned `temper` Docker image with bind mounts, `seccomp=unconfined`, and host UID/GID mapping
+- `--docker-image IMAGE` — Docker image to use (implies `--docker`; overrides `TEMPER_IMAGE`, default: `temper`)
 
 ### `temper init`
 

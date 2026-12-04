@@ -128,6 +128,8 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "ignore_symbols",
         "fail_on_added",
         "use_abidiff",
+        "--docker",
+        "--docker-image",
         "130",
     ] {
         assert!(
@@ -179,6 +181,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
                         "-C" | "--out"
                             | "--jobs"
                             | "--config"
+                            | "--docker-image"
                             | "--tools"
                             | "--fail-on"
                             | "--changed-since"

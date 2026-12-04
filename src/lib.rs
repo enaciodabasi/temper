@@ -14,6 +14,7 @@ pub mod changed;
 pub mod cmd;
 pub mod compdb;
 pub mod config;
+pub mod docker;
 pub mod dynamic;
 pub mod error;
 pub mod exec;
@@ -50,6 +51,12 @@ pub struct Cli {
     /// More output; repeat for more.
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
+    /// Run inside the pinned temper Docker image with bind mounts and UID mapping.
+    #[arg(long, global = true)]
+    pub docker: bool,
+    /// Docker image to use (implies --docker) [env: TEMPER_IMAGE, default: temper].
+    #[arg(long, global = true, value_name = "IMAGE")]
+    pub docker_image: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -192,6 +199,11 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
         &cli.root,
         cli.out.as_ref().map(|p| cli.root.join(p)).as_deref(),
     );
+    if cli.docker || cli.docker_image.is_some() {
+        output::prepare(&out)?;
+        let runner = ProcessRunner::new(&out);
+        return docker::run(cli, &out, &runner);
+    }
     if let Command::Init { force, ci } = &cli.command {
         let project = Project::find(&cli.root, &config::ProjectConfig::default())?;
         output::prepare(&out)?;
