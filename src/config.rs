@@ -25,6 +25,7 @@ pub struct Config {
     pub abi: AbiConfig,
     pub build_time: BuildTimeConfig,
     pub mem: MemConfig,
+    pub check: CheckConfig,
     pub remotes: BTreeMap<String, RemoteConfig>,
 }
 
@@ -336,6 +337,35 @@ impl Default for MemConfig {
             max_peak_bytes: None,
             max_total_bytes: None,
             max_allocs: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckStage {
+    Static,
+    Dynamic,
+    Bench,
+    Size,
+    Abi,
+    BuildTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CheckConfig {
+    /// Stages to run in `temper check`. Defaults to `["static", "dynamic"]`.
+    pub stages: Vec<CheckStage>,
+    /// Stop after the first failing or erroring stage.
+    pub fail_fast: bool,
+}
+
+impl Default for CheckConfig {
+    fn default() -> Self {
+        Self {
+            stages: vec![CheckStage::Static, CheckStage::Dynamic],
+            fail_fast: false,
         }
     }
 }

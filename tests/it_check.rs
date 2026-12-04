@@ -155,3 +155,77 @@ fn check_fail_fast_stops_after_failing_static_stage() {
     assert_eq!(stages[1]["status"], "skipped");
     assert!(!dir.path().join(".temper/out/dynamic/report.json").exists());
 }
+
+#[test]
+fn check_runs_size_abi_and_build_time_via_flags_and_config() {
+    if !have_tools() {
+        return;
+    }
+    let dir = copy_project("clean");
+    let root = dir.path();
+
+    // 1. CLI flags --size --abi --build-time with --skip-static --skip-dynamic.
+    let out = temper(
+        root,
+        &[
+            "check",
+            "--skip-static",
+            "--skip-dynamic",
+            "--size",
+            "--abi",
+            "--build-time",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(root.join(".temper/out/size/report.json").is_file());
+    assert!(root.join(".temper/out/abi/report.json").is_file());
+    assert!(root.join(".temper/out/build-time/report.json").is_file());
+
+    let check_json: Value = serde_json::from_str(
+        &fs::read_to_string(root.join(".temper/out/check/report.json")).unwrap(),
+    )
+    .unwrap();
+    let stage_names: Vec<_> = check_json["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap().to_owned(),
+                s["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        stage_names,
+        vec![
+            ("size".to_owned(), "pass".to_owned()),
+            ("abi".to_owned(), "pass".to_owned()),
+            ("build-time".to_owned(), "pass".to_owned()),
+        ]
+    );
+
+    // 2. [check] config in temper.toml with stages + fail_fast when size gate fails.
+    fs::write(
+        root.join("temper.toml"),
+        "[check]\n\
+         stages = [\"size\", \"build-time\"]\n\
+         fail_fast = true\n\
+         [size]\n\
+         max_bytes = 1\n",
+    )
+    .unwrap();
+    let out2 = temper(root, &["check"], None);
+    assert_eq!(out2.status.code(), Some(1), "{}", stderr(&out2));
+    let check_json2: Value = serde_json::from_str(
+        &fs::read_to_string(root.join(".temper/out/check/report.json")).unwrap(),
+    )
+    .unwrap();
+    let stages2 = check_json2["stages"].as_array().unwrap();
+    assert_eq!(stages2.len(), 2, "{check_json2:#}");
+    assert_eq!(stages2[0]["name"], "size");
+    assert_eq!(stages2[0]["status"], "fail");
+    assert_eq!(stages2[1]["name"], "build-time");
+    assert_eq!(stages2[1]["status"], "skipped");
+}

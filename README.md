@@ -260,14 +260,17 @@ temper mem --base main --top 15
 
 ### `temper check`
 
-Runs `static` and `dynamic` (and `bench` when `--bench` or `--base REF` is passed) in a single
+Runs the configured quality gates (`static` and `dynamic` by default; `size`, `abi`, `build-time`,
+and `bench` via `[check].stages` or `--size`, `--abi`, `--build-time`, `--bench`) in a single
 invocation, writing each stage's normal reports plus a combined summary at `<out>/check/report.json`
 and `<out>/check/report.md` (appended to `GITHUB_STEP_SUMMARY`). Use `--skip-static` or
-`--skip-dynamic` to narrow stages, and `--fail-fast` to stop after the first failing stage.
+`--skip-dynamic` to narrow stages, and `--fail-fast` (or `[check].fail_fast = true`) to stop after
+the first failing stage.
 
 ```sh
 temper check
 temper check --changed-since main --fail-fast
+temper check --size --abi --build-time --base main
 temper check --bench --base main --filter BM_Sum
 ```
 
@@ -350,6 +353,10 @@ max_peak_delta_pct = 10.0   # maximum allowed peak heap growth (%) in --base com
 # max_peak_bytes = 1048576     # optional absolute ceiling for peak heap bytes per test
 # max_total_bytes = 4194304    # optional absolute ceiling for total allocated bytes per test
 # max_allocs = 10000           # optional absolute ceiling for allocation count per test
+
+[check]
+stages = ["static", "dynamic"] # also supports "size", "abi", "build-time", "bench"
+fail_fast = false              # stop after the first failing or erroring stage
 
 # [remotes.rpi4]            # named SSH target for `temper doctor --remote` / `temper bench --remote`
 # host = "pi@192.168.1.42"  # SSH destination or ~/.ssh/config alias

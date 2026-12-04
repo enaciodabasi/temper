@@ -393,6 +393,9 @@ fn inner_args(cli: &Cli, container_config: Option<&str>) -> Vec<String> {
             changed_since,
             profiles,
             bench,
+            size,
+            abi,
+            build_time,
             base,
             head,
             filter,
@@ -410,6 +413,15 @@ fn inner_args(cli: &Cli, container_config: Option<&str>) -> Vec<String> {
             push_enum_csv(&mut args, "--profiles", profiles);
             if *bench {
                 args.push("--bench".to_owned());
+            }
+            if *size {
+                args.push("--size".to_owned());
+            }
+            if *abi {
+                args.push("--abi".to_owned());
+            }
+            if *build_time {
+                args.push("--build-time".to_owned());
             }
             push_opt(&mut args, "--base", base.as_deref());
             push_opt(&mut args, "--head", head.as_deref());
@@ -595,6 +607,9 @@ mod tests {
             changed_since: None,
             profiles: vec![],
             bench: false,
+            size: false,
+            abi: false,
+            build_time: false,
             base: Some("main".into()),
             head: None,
             filter: None,
@@ -686,6 +701,9 @@ mod tests {
             changed_since: Some("HEAD~1".into()),
             profiles: vec![DynamicProfile::Coverage],
             bench: true,
+            size: true,
+            abi: false,
+            build_time: true,
             base: Some("main".into()),
             head: Some("HEAD".into()),
             filter: Some("BM_.*".into()),
@@ -713,6 +731,8 @@ mod tests {
                 "--profiles",
                 "coverage",
                 "--bench",
+                "--size",
+                "--build-time",
                 "--base",
                 "main",
                 "--head",

@@ -23,6 +23,9 @@ pub struct Options<'a> {
     pub profiles: &'a [DynamicProfile],
     pub run_static: bool,
     pub run_dynamic: bool,
+    pub run_size: bool,
+    pub run_abi: bool,
+    pub run_build_time: bool,
     pub run_bench: bool,
     pub base: Option<&'a str>,
     pub head: Option<&'a str>,
@@ -91,6 +94,15 @@ pub fn run(
     if opts.run_dynamic {
         enabled.push("dynamic");
     }
+    if opts.run_size {
+        enabled.push("size");
+    }
+    if opts.run_abi {
+        enabled.push("abi");
+    }
+    if opts.run_build_time {
+        enabled.push("build-time");
+    }
     if opts.run_bench {
         enabled.push("bench");
     }
@@ -133,6 +145,35 @@ pub fn run(
                 opts.changed_since,
                 opts.jobs,
             ),
+            "size" => {
+                let size_opts = cmd::size::Options {
+                    base: opts.base,
+                    head: opts.head,
+                    targets: &[],
+                    remote: None,
+                    jobs: opts.jobs,
+                };
+                cmd::size::run(project, config, probes, out, runner, &size_opts)
+            }
+            "abi" => {
+                let abi_opts = cmd::abi::Options {
+                    base: opts.base,
+                    head: opts.head,
+                    targets: &[],
+                    remote: None,
+                    jobs: opts.jobs,
+                };
+                cmd::abi::run(project, config, probes, out, runner, &abi_opts)
+            }
+            "build-time" => {
+                let bt_opts = cmd::build_time::Options {
+                    base: opts.base,
+                    head: opts.head,
+                    top: None,
+                    jobs: opts.jobs,
+                };
+                cmd::build_time::run(project, config, probes, out, runner, &bt_opts)
+            }
             "bench" => {
                 let targets = [cmd::bench::TargetSpec::Local];
                 let bench_opts = cmd::bench::Options {

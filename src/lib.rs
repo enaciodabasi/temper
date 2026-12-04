@@ -31,7 +31,7 @@ pub mod toolchain;
 
 pub use error::{Error, Result, Verdict};
 
-use config::{DynamicProfile, Level, StaticTool};
+use config::{CheckStage, DynamicProfile, Level, StaticTool};
 use exec::ProcessRunner;
 use project::Project;
 
@@ -175,7 +175,7 @@ pub enum Command {
         #[arg(long, value_name = "N")]
         top: Option<usize>,
     },
-    /// Run static analysis, dynamic checks, and optionally benchmarks in one command.
+    /// Run quality gates (static, dynamic, and optional size/abi/build-time/bench) in one command.
     Check {
         /// Static analyzers to run (overrides [static].tools).
         #[arg(long, value_delimiter = ',')]
@@ -192,10 +192,19 @@ pub enum Command {
         /// Also run the bench stage.
         #[arg(long)]
         bench: bool,
-        /// Base git revision for benchmark comparison (implies --bench).
+        /// Also run the size stage.
+        #[arg(long)]
+        size: bool,
+        /// Also run the abi stage.
+        #[arg(long)]
+        abi: bool,
+        /// Also run the build-time stage.
+        #[arg(long)]
+        build_time: bool,
+        /// Base git revision for comparison stages (bench/size/abi/build-time; implies --bench if no other comparison stage is enabled).
         #[arg(long, value_name = "REF")]
         base: Option<String>,
-        /// Head git revision for benchmark comparison (requires --base).
+        /// Head git revision for comparison stages (requires --base).
         #[arg(long, value_name = "REF")]
         head: Option<String>,
         /// Regex filter for Google Benchmark names.
@@ -431,6 +440,9 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             changed_since,
             profiles,
             bench,
+            size,
+            abi,
+            build_time,
             base,
             head,
             filter,
@@ -441,10 +453,18 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             if base.is_none() && head.is_some() {
                 return Err(Error::Usage("--head requires --base".into()));
             }
-            let run_static = !*skip_static;
-            let run_dynamic = !*skip_dynamic;
-            let run_bench = *bench || base.is_some();
-            if !run_static && !run_dynamic && !run_bench {
+            let cfg_stages = &config.check.stages;
+            let run_static = cfg_stages.contains(&CheckStage::Static) && !*skip_static;
+            let run_dynamic = cfg_stages.contains(&CheckStage::Dynamic) && !*skip_dynamic;
+            let run_size = *size || cfg_stages.contains(&CheckStage::Size);
+            let run_abi = *abi || cfg_stages.contains(&CheckStage::Abi);
+            let run_build_time = *build_time || cfg_stages.contains(&CheckStage::BuildTime);
+            let has_other_compare = run_size || run_abi || run_build_time;
+            let run_bench = *bench
+                || cfg_stages.contains(&CheckStage::Bench)
+                || (base.is_some() && !has_other_compare);
+            if !run_static && !run_dynamic && !run_size && !run_abi && !run_build_time && !run_bench
+            {
                 return Err(Error::Usage(
                     "nothing to run: all check stages were skipped".into(),
                 ));
@@ -464,6 +484,15 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                     needs.push(toolchain::Need::One(toolchain::Tool::Git));
                 }
             }
+            if run_size {
+                needs.extend(toolchain::size_needs(base.is_some()));
+            }
+            if run_abi {
+                needs.extend(toolchain::abi_needs(base.is_some()));
+            }
+            if run_build_time {
+                needs.extend(toolchain::build_time_needs(base.is_some()));
+            }
             if run_bench {
                 needs.extend(toolchain::bench_needs());
             }
@@ -476,11 +505,14 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 profiles,
                 run_static,
                 run_dynamic,
+                run_size,
+                run_abi,
+                run_build_time,
                 run_bench,
                 base: base.as_deref(),
                 head: head.as_deref(),
                 filter: filter.as_deref(),
-                fail_fast: *fail_fast,
+                fail_fast: *fail_fast || config.check.fail_fast,
                 jobs,
             };
             cmd::check::run(&project, &config, &probes, &out, &runner, &opts)
