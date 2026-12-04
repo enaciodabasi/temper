@@ -148,6 +148,8 @@ mod tests {
             source: Path::new("/src"),
             out: Path::new("/out"),
             db_dir: Path::new("/out/db"),
+            build_dir: None,
+            clang_tidy_version: None,
             units: &units,
             jobs: 1,
             config: &cfg,

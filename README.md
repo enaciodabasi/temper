@@ -237,6 +237,7 @@ tools = ["clang-tidy", "cppcheck"]   # also supports "gcc-analyzer", "clang-form
 exclude = []                         # glob patterns relative to project root
 fail_on = "warning"                  # "note" | "warning" | "error"
 # clang_tidy_checks = ""             # overrides default checks
+clang_tidy_cache = true              # content-addressed per-TU cache (requires Ninja deps)
 cppcheck_args = []                   # extra arguments passed to cppcheck
 cppcheck_exclude = []                # glob patterns skipped by cppcheck only
 iwyu_args = []                       # extra arguments passed to include-what-you-use

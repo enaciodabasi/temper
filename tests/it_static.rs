@@ -558,3 +558,78 @@ fn clang_tidy_fix_passes_fix_flag() {
         "{log}"
     );
 }
+
+#[test]
+fn clang_tidy_cache_hits_and_invalidates_on_header_change() {
+    if !have_tools() {
+        return;
+    }
+    let project = copy_project("buggy");
+    let root = project.path();
+    fs::write(root.join("common.hpp"), "#pragma once\n// v1\n").unwrap();
+    let null_path = root.join("null.cpp");
+    let orig = fs::read_to_string(&null_path).unwrap();
+    fs::write(&null_path, format!("#include \"common.hpp\"\n{orig}")).unwrap();
+
+    // Run 1: populates .temper/out/cache/clang-tidy/ and invokes clang-tidy.
+    let out1 = temper(
+        root,
+        &["static", "--tools", "clang-tidy", "--jobs", "2"],
+        &root.join("summary.md"),
+    );
+    assert_eq!(out1.status.code(), Some(1));
+    let findings1 = report(root)["findings"].as_array().unwrap().len();
+    assert!(findings1 >= 2);
+    let cache_dir = root.join(".temper/out/cache/clang-tidy");
+    assert!(
+        fs::read_dir(&cache_dir).unwrap().count() >= 2,
+        "expected cached TU entries in {}",
+        cache_dir.display()
+    );
+    let log1 = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    let ct_runs_1 = log1
+        .lines()
+        .filter(|l| l.contains("cmd=clang-tidy") && !l.contains("--version"))
+        .count();
+    assert!(ct_runs_1 >= 2, "{log1}");
+
+    // Run 2 (no changes): all TUs hit cache, 0 new clang-tidy runs, same findings!
+    let out2 = temper(
+        root,
+        &["static", "--tools", "clang-tidy", "--jobs", "2"],
+        &root.join("summary.md"),
+    );
+    assert_eq!(out2.status.code(), Some(1));
+    assert_eq!(
+        report(root)["findings"].as_array().unwrap().len(),
+        findings1
+    );
+    let log2 = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    let ct_runs_2 = log2
+        .lines()
+        .filter(|l| l.contains("cmd=clang-tidy") && !l.contains("--version"))
+        .count();
+    assert_eq!(
+        ct_runs_2, ct_runs_1,
+        "expected 0 new clang-tidy runs:\n{log2}"
+    );
+
+    // Run 3 (modify header included only by null.cpp): only null.cpp re-runs!
+    fs::write(root.join("common.hpp"), "#pragma once\n// v2\n").unwrap();
+    let out3 = temper(
+        root,
+        &["static", "--tools", "clang-tidy", "--jobs", "2"],
+        &root.join("summary.md"),
+    );
+    assert_eq!(out3.status.code(), Some(1));
+    let log3 = fs::read_to_string(root.join(".temper/out/commands.log")).unwrap();
+    let ct_runs_3 = log3
+        .lines()
+        .filter(|l| l.contains("cmd=clang-tidy") && !l.contains("--version"))
+        .count();
+    assert_eq!(
+        ct_runs_3,
+        ct_runs_2 + 1,
+        "expected exactly 1 re-run for null.cpp:\n{log3}"
+    );
+}

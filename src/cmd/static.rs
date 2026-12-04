@@ -45,11 +45,11 @@ pub fn run(
     let dir = out.join("static");
     let scope = Scope::new(&source, &[&out], &config.static_.exclude)?;
 
-    let units = if let Some(files) = &changed {
+    let (units, build_dir) = if let Some(files) = &changed {
         let since = opts.changed_since.expect("changed implies changed_since");
         if files.is_empty() {
             eprintln!("temper: note: no project translation units changed since {since}");
-            Vec::new()
+            (Vec::new(), None)
         } else {
             let build_ctx = build::Ctx {
                 runner,
@@ -74,7 +74,7 @@ pub fn run(
             if filtered.units.is_empty() {
                 eprintln!("temper: note: no project translation units changed since {since}");
             }
-            filtered.units
+            (filtered.units, Some(build_dir))
         }
     } else {
         let build_ctx = build::Ctx {
@@ -95,16 +95,22 @@ pub fn run(
         if units.is_empty() {
             eprintln!("temper: note: no project translation units in the compile database");
         }
-        units
+        (units, Some(build_dir))
     };
     let db_dir = dir.join("compdb-clang");
     compdb::write(&compdb::for_clang(&units), &db_dir)?;
 
+    let clang_tidy_version = match probes.status(crate::toolchain::Tool::ClangTidy) {
+        Status::Found(Some(v)) => Some(v.to_string()),
+        _ => None,
+    };
     let ctx = Ctx {
         runner,
         source: &source,
         out: &out,
         db_dir: &db_dir,
+        build_dir: build_dir.as_deref(),
+        clang_tidy_version: clang_tidy_version.as_deref(),
         units: &units,
         jobs: opts.jobs,
         config: &config.static_,

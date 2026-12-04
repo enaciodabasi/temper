@@ -28,6 +28,10 @@ pub struct Ctx<'a> {
     pub out: &'a Path,
     /// Directory holding the clang-family `compile_commands.json` of the project units.
     pub db_dir: &'a Path,
+    /// Build directory for the static profile (used to read `.ninja_deps` for caching).
+    pub build_dir: Option<&'a Path>,
+    /// Probed `clang-tidy` version string (used as part of the clang-tidy cache key).
+    pub clang_tidy_version: Option<&'a str>,
     pub units: &'a [Unit],
     pub jobs: usize,
     pub config: &'a StaticConfig,

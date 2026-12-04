@@ -95,6 +95,7 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "exclude",
         "fail_on",
         "clang_tidy_checks",
+        "clang_tidy_cache",
         "cppcheck_args",
         "cppcheck_exclude",
         "iwyu_args",

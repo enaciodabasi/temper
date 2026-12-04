@@ -244,6 +244,29 @@ pub fn filter_units(
     }
 }
 
+/// Returns the normalized transitive dependency paths for `unit` from a `ninja -t deps` map,
+/// or `None` when Ninja has no fresh dependency record for this unit.
+pub(crate) fn unit_deps(
+    unit: &Unit,
+    deps_by_obj: &BTreeMap<PathBuf, Vec<PathBuf>>,
+) -> Option<Vec<PathBuf>> {
+    if let Some(obj) = output_object(unit) {
+        if let Some(deps) = deps_by_obj.get(&obj) {
+            return Some(deps.clone());
+        }
+    }
+    let unit_file = canonical_or_normalize(&unit.file);
+    let matches: Vec<&Vec<PathBuf>> = deps_by_obj
+        .values()
+        .filter(|deps| deps.iter().any(|d| d == &unit_file))
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0].clone())
+    } else {
+        None
+    }
+}
+
 fn unit_affected(
     unit: &Unit,
     changed: &BTreeSet<PathBuf>,
@@ -272,7 +295,7 @@ fn unit_affected(
     !matched_any && has_changed_header
 }
 
-fn load_ninja_deps(
+pub(crate) fn load_ninja_deps(
     runner: &dyn Runner,
     build_dir: &Path,
 ) -> Option<BTreeMap<PathBuf, Vec<PathBuf>>> {
