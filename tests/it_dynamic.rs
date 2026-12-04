@@ -683,3 +683,148 @@ done
         "{findings:#?}"
     );
 }
+
+fn git_cmd(root: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .expect("failed to run git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn run_diff_coverage_scenario(cmake_args: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_cmd(root, &["init", "-b", "main"]);
+    fs::write(
+        root.join("CMakeLists.txt"),
+        r#"cmake_minimum_required(VERSION 3.20)
+project(diffcov CXX)
+enable_testing()
+add_executable(unit_tests main.cpp math.cpp)
+add_test(NAME unit_tests COMMAND unit_tests)
+"#,
+    )
+    .unwrap();
+    // Legacy file with lots of uncovered code (~25% overall coverage).
+    fs::write(
+        root.join("math.cpp"),
+        r#"int legacy_uncovered(int x) {
+    int a = x + 1;
+    int b = a * 2;
+    int c = b - 3;
+    int d = c + 4;
+    return d;
+}
+int base_ok(int x) { return x + 1; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.cpp"),
+        r#"int base_ok(int x);
+int main() { return base_ok(1) == 2 ? 0 : 1; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        format!("{cmake_args}[dynamic]\nmin_diff_line_coverage = 80.0\n"),
+    )
+    .unwrap();
+    git_cmd(root, &["add", "."]);
+    git_cmd(root, &["commit", "-m", "legacy"]);
+
+    // Add a new function without testing it: diff coverage is 0% -> gate fails (exit 1).
+    fs::write(
+        root.join("math.cpp"),
+        r#"int legacy_uncovered(int x) {
+    int a = x + 1;
+    int b = a * 2;
+    int c = b - 3;
+    int d = c + 4;
+    return d;
+}
+int base_ok(int x) { return x + 1; }
+int new_feature(int x) {
+    int y = x * 3;
+    return y + 7;
+}
+"#,
+    )
+    .unwrap();
+    let fail = temper(
+        root,
+        &[
+            "dynamic",
+            "--profiles",
+            "coverage",
+            "--changed-since",
+            "HEAD",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&fail.stderr);
+    assert_eq!(fail.status.code(), Some(1), "stderr: {stderr}");
+    let rep = report(root);
+    assert_eq!(rep["verdict"], "fail");
+    let diff = &rep["coverage"]["diff"];
+    assert_eq!(diff["base_ref"], "HEAD");
+    assert_eq!(diff["lines"]["covered"], 0);
+    assert!(diff["lines"]["count"].as_u64().unwrap() >= 2, "{diff:#}");
+    let md = fs::read_to_string(root.join(".temper/out/dynamic/report.md")).unwrap();
+    assert!(md.contains("### Diff coverage (since HEAD)"), "{md}");
+
+    // Now test new_feature(): diff coverage is 100%, so gate passes even though legacy is uncovered.
+    fs::write(
+        root.join("main.cpp"),
+        r#"int base_ok(int x);
+int new_feature(int x);
+int main() { return (base_ok(1) == 2 && new_feature(2) == 13) ? 0 : 1; }
+"#,
+    )
+    .unwrap();
+    let pass = temper(
+        root,
+        &[
+            "dynamic",
+            "--profiles",
+            "coverage",
+            "--changed-since",
+            "HEAD",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&pass.stderr);
+    assert_eq!(pass.status.code(), Some(0), "stderr: {stderr}");
+    let rep = report(root);
+    assert_eq!(rep["verdict"], "pass");
+    assert_eq!(rep["coverage"]["diff"]["lines"]["percent"], 100.0);
+    assert!(
+        rep["coverage"]["lines"]["percent"].as_f64().unwrap() < 80.0,
+        "overall coverage should still be low: {rep:#}"
+    );
+}
+
+#[test]
+fn diff_coverage_gates_newly_added_lines_gcc() {
+    if !have_tools() {
+        return;
+    }
+    run_diff_coverage_scenario("");
+}
+
+#[test]
+fn diff_coverage_gates_newly_added_lines_clang() {
+    if !have_tools() {
+        return;
+    }
+    run_diff_coverage_scenario("[project]\ncmake_args = [\"-DCMAKE_CXX_COMPILER=clang++\"]\n");
+}

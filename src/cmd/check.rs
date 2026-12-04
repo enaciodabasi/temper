@@ -130,6 +130,7 @@ pub fn run(
                 runner,
                 opts.profiles,
                 None,
+                opts.changed_since,
                 opts.jobs,
             ),
             "bench" => {

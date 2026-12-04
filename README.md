@@ -136,6 +136,7 @@ local parsing and gating.
 
 ```sh
 temper dynamic --profiles asan-ubsan,tsan,coverage
+temper dynamic --profiles coverage --changed-since main
 temper dynamic --profiles msan,valgrind
 temper dynamic --profiles asan-ubsan,coverage --remote rpi4
 ```
@@ -246,6 +247,7 @@ exclude = []                         # glob patterns excluded from coverage
 ctest_args = []                      # extra arguments passed to ctest
 test_timeout_s = 300                 # per-test timeout in seconds
 # min_line_coverage = 80.0           # optional percentage gate (0..=100)
+# min_diff_line_coverage = 80.0      # optional diff coverage gate (requires --changed-since REF)
 # lsan_suppressions = "lsan.supp"    # optional LSan suppression file
 # tsan_suppressions = "tsan.supp"    # optional TSan suppression file
 # ubsan_suppressions = "ubsan.supp"  # optional UBSan suppression file

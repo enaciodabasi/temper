@@ -93,6 +93,9 @@ pub enum Command {
         /// Cross-compile locally and execute tests on a named [remotes.<NAME>] SSH board.
         #[arg(long, value_name = "NAME")]
         remote: Option<String>,
+        /// Compute and gate diff line coverage on lines changed since REF.
+        #[arg(long, value_name = "REF")]
+        changed_since: Option<String>,
     },
     /// Run benchmarks, optionally comparing against a base revision.
     Bench {
@@ -245,17 +248,32 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             };
             cmd::r#static::run(&project, &config, &probes, &out, &runner, &opts)
         }
-        Command::Dynamic { profiles, remote } => {
+        Command::Dynamic {
+            profiles,
+            remote,
+            changed_since,
+        } => {
             let remote_ref = match remote.as_deref() {
                 Some(name) => Some((name, config.remote(name)?)),
                 None => None,
             };
             let profiles = pick(profiles, &config.dynamic.profiles);
             let mut needs = toolchain::dynamic_needs(profiles);
+            if changed_since.is_some() {
+                needs.push(toolchain::Need::One(toolchain::Tool::Git));
+            }
             needs.extend(toolchain::launcher_need(&config.project));
             let probes = toolchain::require(&runner, &project.root, "dynamic", &needs)?;
             cmd::dynamic::run(
-                &project, &config, &probes, &out, &runner, profiles, remote_ref, jobs,
+                &project,
+                &config,
+                &probes,
+                &out,
+                &runner,
+                profiles,
+                remote_ref,
+                changed_since.as_deref(),
+                jobs,
             )
         }
         Command::Bench {
@@ -367,6 +385,9 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             }
             if run_dynamic {
                 needs.extend(toolchain::dynamic_needs(profiles));
+                if changed_since.is_some() {
+                    needs.push(toolchain::Need::One(toolchain::Tool::Git));
+                }
             }
             if run_bench {
                 needs.extend(toolchain::bench_needs());

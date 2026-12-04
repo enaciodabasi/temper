@@ -77,6 +77,124 @@ pub fn changed_files(runner: &dyn Runner, repo: &Path, since: &str) -> Result<BT
     Ok(files)
 }
 
+/// Returns a map of source-relative file paths (`/`-separated) to the 1-based line numbers added
+/// or modified since `since` (including untracked files). Used for diff coverage gating.
+pub fn changed_lines(
+    runner: &dyn Runner,
+    repo: &Path,
+    source_dir: &Path,
+    since: &str,
+) -> Result<BTreeMap<String, BTreeSet<u64>>> {
+    let top = runner.run(&Cmd::new("git", repo).args(["rev-parse", "--show-toplevel"]))?;
+    if !top.success() {
+        return Err(Error::Environment(format!(
+            "not a git repository (required by --changed-since): {}",
+            failure(&top)
+        )));
+    }
+    let repo_root_raw = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let repo_root = canonical_or_normalize(&repo_root_raw);
+    let source_root = canonical_or_normalize(source_dir);
+    let sha = resolve_ref(runner, &repo_root, since)?;
+
+    let diff = runner.run(&Cmd::new("git", &repo_root).args([
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "-U0",
+        "--no-color",
+        "--diff-filter=ACMR",
+        &sha,
+        "--",
+    ]))?;
+    if !diff.success() {
+        return Err(Error::Environment(format!(
+            "git diff failed for '{since}': {}",
+            failure(&diff)
+        )));
+    }
+
+    let mut out: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    let to_source_rel = |repo_rel: &str| -> Option<String> {
+        let abs = canonical_or_normalize(&repo_root.join(repo_rel));
+        let rel = abs.strip_prefix(&source_root).ok()?;
+        let s = rel.to_string_lossy().replace('\\', "/");
+        if s.is_empty() { None } else { Some(s) }
+    };
+
+    for (repo_rel, lines) in parse_diff_hunks(&String::from_utf8_lossy(&diff.stdout)) {
+        if let Some(rel) = to_source_rel(&repo_rel) {
+            out.entry(rel).or_default().extend(lines);
+        }
+    }
+
+    let untracked = runner.run(&Cmd::new("git", &repo_root).args([
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ]))?;
+    if !untracked.success() {
+        return Err(Error::Environment(format!(
+            "git ls-files failed: {}",
+            failure(&untracked)
+        )));
+    }
+    for rel_path in parse_nul_paths(&untracked.stdout) {
+        let abs = repo_root.join(&rel_path);
+        let Ok(text) = fs::read_to_string(&abs) else {
+            continue;
+        };
+        let count = text.lines().count() as u64;
+        if count == 0 {
+            continue;
+        }
+        if let Some(rel) = to_source_rel(&rel_path.to_string_lossy()) {
+            out.entry(rel).or_default().extend(1..=count);
+        }
+    }
+
+    Ok(out)
+}
+
+/// Parses unified diff `-U0` output into `repo_relative_path -> added/modified 1-based line numbers`.
+pub fn parse_diff_hunks(diff: &str) -> BTreeMap<String, BTreeSet<u64>> {
+    let mut result: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            if rest == "/dev/null" {
+                current = None;
+            } else {
+                let path = rest.strip_prefix("b/").unwrap_or(rest);
+                current = Some(path.to_owned());
+            }
+            continue;
+        }
+        if let (Some(path), Some(rest)) = (&current, line.strip_prefix("@@ ")) {
+            if let Some((start, count)) = parse_hunk_new_range(rest) {
+                if count > 0 {
+                    result
+                        .entry(path.clone())
+                        .or_default()
+                        .extend(start..(start + count));
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Extracts `(start, count)` from the `+start[,count]` portion of a unified diff hunk header.
+fn parse_hunk_new_range(after_at: &str) -> Option<(u64, u64)> {
+    let plus = after_at.split_whitespace().find(|t| t.starts_with('+'))?;
+    let spec = &plus[1..];
+    match spec.split_once(',') {
+        Some((s, c)) => Some((s.parse().ok()?, c.parse().ok()?)),
+        None => Some((spec.parse().ok()?, 1)),
+    }
+}
+
 /// Filters `units` to those affected by `changed`.
 ///
 /// When `.ninja_deps` exists in `build_dir` and `ninja -t deps` succeeds, uses the compiler's
@@ -406,5 +524,33 @@ CMakeFiles/app.dir/b.cpp.o: #deps 1, deps mtime 1 (VALID)
         let res = filter_units(&runner, build.path(), units, &changed);
         assert!(!res.fell_back_to_all);
         assert!(res.units.is_empty());
+    }
+
+    #[test]
+    fn parse_diff_hunks_extracts_added_and_modified_lines_and_skips_deletions() {
+        let diff = "\
+diff --git a/src/foo.cpp b/src/foo.cpp
+--- a/src/foo.cpp
++++ b/src/foo.cpp
+@@ -3,2 +3,0 @@
+-deleted1
+-deleted2
+@@ -10 +10 @@
+-old
++new
+@@ -20,0 +21,3 @@
++a
++b
++c
+diff --git a/src/removed.cpp b/src/removed.cpp
+--- a/src/removed.cpp
++++ /dev/null
+@@ -1,5 +0,0 @@
+-gone
+";
+        let hunks = parse_diff_hunks(diff);
+        assert_eq!(hunks.len(), 1);
+        let lines: Vec<u64> = hunks["src/foo.cpp"].iter().copied().collect();
+        assert_eq!(lines, [10, 21, 22, 23]);
     }
 }

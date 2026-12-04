@@ -244,6 +244,22 @@ impl Report<'_> {
                 &["File", "Lines", "Functions"],
                 std::iter::once(total).chain(files),
             );
+            if let Some(d) = &c.diff {
+                md.push_str(&format!("\n### Diff coverage (since {})\n\n", d.base_ref));
+                let diff_total = vec!["Total".to_owned(), d.lines.describe(), "-".to_owned()];
+                let diff_files = d.files.iter().map(|f| {
+                    vec![
+                        f.path.clone(),
+                        f.lines.describe(),
+                        crate::dynamic::coverage::format_line_ranges(&f.uncovered_lines),
+                    ]
+                });
+                table(
+                    &mut md,
+                    &["File", "Diff lines", "Uncovered lines"],
+                    std::iter::once(diff_total).chain(diff_files),
+                );
+            }
         }
         if let Some(benchmarks) = self.benchmarks {
             md.push_str("\n## Benchmarks\n\n");

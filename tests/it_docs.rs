@@ -105,6 +105,7 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "ctest_args",
         "test_timeout_s",
         "min_line_coverage",
+        "min_diff_line_coverage",
         "lsan_suppressions",
         "tsan_suppressions",
         "ubsan_suppressions",

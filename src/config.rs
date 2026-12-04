@@ -149,6 +149,8 @@ pub struct DynamicConfig {
     pub test_timeout_s: NonZeroU32,
     #[serde(deserialize_with = "percentage")]
     pub min_line_coverage: Option<f64>,
+    #[serde(deserialize_with = "percentage")]
+    pub min_diff_line_coverage: Option<f64>,
     pub lsan_suppressions: Option<PathBuf>,
     pub tsan_suppressions: Option<PathBuf>,
     pub ubsan_suppressions: Option<PathBuf>,
@@ -164,6 +166,7 @@ impl Default for DynamicConfig {
             ctest_args: Vec::new(),
             test_timeout_s: NonZeroU32::new(300).expect("nonzero"),
             min_line_coverage: None,
+            min_diff_line_coverage: None,
             lsan_suppressions: None,
             tsan_suppressions: None,
             ubsan_suppressions: None,

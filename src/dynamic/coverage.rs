@@ -1,7 +1,7 @@
 //! Source coverage: Clang (`llvm-profdata` + `llvm-cov export -summary-only`) and GCC
 //! (`gcov --json-format --stdout`), summarized per project file (R24, R32).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,43 @@ pub struct FileCoverage {
     pub functions: Counts,
 }
 
+/// Per-file diff coverage (newly added/modified executable lines only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffFileCoverage {
+    pub path: String,
+    pub lines: Counts,
+    pub uncovered_lines: Vec<u64>,
+}
+
+/// Diff coverage across all files changed since `base_ref`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffCoverage {
+    pub base_ref: String,
+    pub lines: Counts,
+    pub files: Vec<DiffFileCoverage>,
+}
+
+impl DiffCoverage {
+    pub fn json(&self) -> Value {
+        let files: Vec<_> = self
+            .files
+            .iter()
+            .map(|f| {
+                json!({
+                    "path": f.path,
+                    "lines": f.lines.json(),
+                    "uncovered_lines": f.uncovered_lines,
+                })
+            })
+            .collect();
+        json!({
+            "base_ref": self.base_ref,
+            "lines": self.lines.json(),
+            "files": files,
+        })
+    }
+}
+
 /// Coverage of the project files, with totals over those files only.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Coverage {
@@ -61,6 +98,8 @@ pub struct Coverage {
     pub files: Vec<FileCoverage>,
     /// Scoped LCOV tracefile (`lcov.info`) with project-relative `SF:` paths.
     pub lcov: Option<String>,
+    /// Diff coverage for lines changed since `--changed-since REF`.
+    pub diff: Option<DiffCoverage>,
 }
 
 impl Coverage {
@@ -68,8 +107,107 @@ impl Coverage {
     pub fn json(&self) -> Value {
         let files: Vec<_> =
             self.files.iter().map(|f| json!({"path": f.path, "lines": f.lines.json(), "functions": f.functions.json()})).collect();
-        json!({"lines": self.lines.json(), "functions": self.functions.json(), "files": files})
+        let mut obj =
+            json!({"lines": self.lines.json(), "functions": self.functions.json(), "files": files});
+        if let Some(diff) = &self.diff {
+            obj["diff"] = diff.json();
+        }
+        obj
     }
+}
+
+/// Intersects changed 1-based line numbers with per-line LCOV coverage (`SF:` / `DA:`),
+/// computing coverage strictly over newly added or modified executable lines.
+pub fn compute_diff(
+    base_ref: &str,
+    lcov: &str,
+    changed: &BTreeMap<String, BTreeSet<u64>>,
+) -> DiffCoverage {
+    let mut lcov_lines: BTreeMap<String, BTreeMap<u64, u64>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in lcov.lines() {
+        if let Some(path) = line.strip_prefix("SF:") {
+            current = Some(path.trim().to_owned());
+        } else if line == "end_of_record" {
+            current = None;
+        } else if let (Some(path), Some(rest)) = (&current, line.strip_prefix("DA:")) {
+            let mut parts = rest.split(',');
+            if let (Some(ln_s), Some(cnt_s)) = (parts.next(), parts.next()) {
+                if let (Ok(ln), Ok(cnt)) = (ln_s.trim().parse::<u64>(), cnt_s.trim().parse::<u64>())
+                {
+                    let entry = lcov_lines
+                        .entry(path.clone())
+                        .or_default()
+                        .entry(ln)
+                        .or_insert(0);
+                    *entry = (*entry).max(cnt);
+                }
+            }
+        }
+    }
+
+    let mut total = Counts::default();
+    let mut files = Vec::new();
+    for (path, changed_set) in changed {
+        let Some(exec_lines) = lcov_lines.get(path) else {
+            continue;
+        };
+        let mut counts = Counts::default();
+        let mut uncovered = Vec::new();
+        for &ln in changed_set {
+            if let Some(&hits) = exec_lines.get(&ln) {
+                counts.count += 1;
+                if hits > 0 {
+                    counts.covered += 1;
+                } else {
+                    uncovered.push(ln);
+                }
+            }
+        }
+        if counts.count > 0 {
+            total.add(counts);
+            files.push(DiffFileCoverage {
+                path: path.clone(),
+                lines: counts,
+                uncovered_lines: uncovered,
+            });
+        }
+    }
+
+    DiffCoverage {
+        base_ref: base_ref.to_owned(),
+        lines: total,
+        files,
+    }
+}
+
+/// Formats sorted line numbers as compact ranges, e.g. `[2, 3, 4, 9]` -> `"2-4, 9"`.
+pub fn format_line_ranges(lines: &[u64]) -> String {
+    if lines.is_empty() {
+        return "-".to_owned();
+    }
+    let mut parts = Vec::new();
+    let mut start = lines[0];
+    let mut prev = lines[0];
+    for &n in &lines[1..] {
+        if n == prev + 1 {
+            prev = n;
+        } else {
+            parts.push(if start == prev {
+                start.to_string()
+            } else {
+                format!("{start}-{prev}")
+            });
+            start = n;
+            prev = n;
+        }
+    }
+    parts.push(if start == prev {
+        start.to_string()
+    } else {
+        format!("{start}-{prev}")
+    });
+    parts.join(", ")
 }
 
 /// The project files of an `llvm-cov export -summary-only` document, sorted by path. Files
@@ -639,5 +777,40 @@ LH:1
 end_of_record
 "
         );
+    }
+
+    #[test]
+    fn compute_diff_intersects_changed_lines_with_lcov_and_formats_ranges() {
+        let lcov = "\
+SF:a.cpp
+DA:1,5
+DA:2,0
+DA:3,0
+DA:4,0
+DA:10,2
+DA:11,0
+end_of_record
+";
+        let changed = BTreeMap::from([(
+            "a.cpp".to_owned(),
+            BTreeSet::from([1, 2, 3, 4, 5, 11]), // line 5 is non-executable (comment/blank)
+        )]);
+        let diff = compute_diff("main", lcov, &changed);
+        assert_eq!(diff.base_ref, "main");
+        assert_eq!(
+            diff.lines,
+            Counts {
+                covered: 1,
+                count: 5
+            }
+        );
+        assert!((diff.lines.percent() - 20.0).abs() < 1e-6);
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].uncovered_lines, [2, 3, 4, 11]);
+        assert_eq!(
+            format_line_ranges(&diff.files[0].uncovered_lines),
+            "2-4, 11"
+        );
+        assert_eq!(format_line_ranges(&[]), "-");
     }
 }

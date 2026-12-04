@@ -6,9 +6,10 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use crate::changed;
 use crate::cmd;
 use crate::config::{Config, DynamicProfile, Level, RemoteConfig};
-use crate::dynamic::{self, Ctx, RemoteTarget};
+use crate::dynamic::{self, Ctx, RemoteTarget, coverage};
 use crate::error::{Error, Result, Verdict};
 use crate::exec::Runner;
 use crate::findings::{self, Finding, RawFinding, Scope, State};
@@ -26,6 +27,7 @@ pub fn run(
     runner: &dyn Runner,
     profiles: &[DynamicProfile],
     remote: Option<(&str, &RemoteConfig)>,
+    changed_since: Option<&str>,
     jobs: usize,
 ) -> Result<Verdict> {
     let canonical = |p: &Path| fs::canonicalize(p).map_err(|e| Error::io(p, e));
@@ -113,6 +115,24 @@ pub fn run(
             );
             verdict = Verdict::GateFailed;
         }
+    }
+    if let (Some(since), Some(c)) = (changed_since, coverage.as_mut()) {
+        let changed = changed::changed_lines(runner, &project.root, &source, since)?;
+        let diff = coverage::compute_diff(since, c.lcov.as_deref().unwrap_or(""), &changed);
+        if let Some(min) = config.dynamic.min_diff_line_coverage {
+            if diff.lines.percent() < min {
+                eprintln!(
+                    "temper dynamic: diff line coverage {} (since {since}) is below dynamic.min_diff_line_coverage {min}%",
+                    diff.lines.describe()
+                );
+                verdict = Verdict::GateFailed;
+            }
+        }
+        c.diff = Some(diff);
+    } else if config.dynamic.min_diff_line_coverage.is_some() && coverage.is_some() {
+        eprintln!(
+            "temper dynamic: dynamic.min_diff_line_coverage is set but --changed-since was not passed; diff coverage gate not applied"
+        );
     }
 
     let extra_env = ssh_state.as_ref().map(|(_, _, _, env)| env.clone());
