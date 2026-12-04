@@ -76,12 +76,14 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "dynamic",
         "bench",
         "size",
+        "abi",
         "check",
         "[project]",
         "[static]",
         "[dynamic]",
         "[bench]",
         "[size]",
+        "[abi]",
         "source_dir",
         "preset",
         "toolchain_file",
@@ -121,6 +123,9 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "max_bytes",
         "top_symbols",
         "include_shared_libs",
+        "ignore_symbols",
+        "fail_on_added",
+        "use_abidiff",
         "130",
     ] {
         assert!(
@@ -141,7 +146,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
 
     let top_help = help_output(&["--help"]);
     let subcommands = [
-        "init", "doctor", "static", "dynamic", "bench", "size", "check",
+        "init", "doctor", "static", "dynamic", "bench", "size", "abi", "check",
     ];
     let mut sub_help = BTreeMap::new();
     for sub in subcommands {

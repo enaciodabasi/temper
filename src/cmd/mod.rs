@@ -1,5 +1,6 @@
 //! Subcommand implementations.
 
+pub mod abi;
 pub mod bench;
 pub mod check;
 pub mod doctor;
@@ -79,6 +80,8 @@ pub(crate) fn write_findings_report_with_env(
         matrix: None,
         sizes: None,
         size_comparison: None,
+        abi: None,
+        abi_comparison: None,
     };
     report.write(out, report::step_summary().as_deref())
 }

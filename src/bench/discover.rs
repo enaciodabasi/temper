@@ -93,6 +93,35 @@ pub fn binary_targets(
         .collect()
 }
 
+/// Discovers shared-library targets built in `build`.
+/// When `targets` is non-empty, selects only those shared-library targets by CMake name and
+/// returns an exit-2 config error if any requested target is missing.
+pub fn shared_library_targets(build: &Path, targets: &[String]) -> Result<Vec<BinaryTarget>> {
+    let reply = build.join(".cmake/api/v1/reply");
+    let all: Vec<BinaryTarget> = read_binary_reply(&reply, build)?
+        .into_iter()
+        .filter(|t| t.kind == TargetKind::SharedLibrary)
+        .collect();
+    if targets.is_empty() {
+        let mut found: Vec<_> = all.into_iter().filter(|t| t.artifact.is_file()).collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        return Ok(found);
+    }
+    targets
+        .iter()
+        .map(|name| {
+            all.iter()
+                .find(|t| &t.name == name)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::Config(format!(
+                        "abi.targets: the project has no shared-library target named '{name}'"
+                    ))
+                })
+        })
+        .collect()
+}
+
 fn read_binary_reply(reply: &Path, build: &Path) -> Result<Vec<BinaryTarget>> {
     let Ok(entries) = fs::read_dir(reply) else {
         return Ok(Vec::new());

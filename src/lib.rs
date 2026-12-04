@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+pub mod abi;
 pub mod analyzers;
 pub mod baseline;
 pub mod bench;
@@ -114,6 +115,21 @@ pub enum Command {
         #[arg(long, value_name = "REF")]
         head: Option<String>,
         /// Specific CMake target(s) to measure (overrides [size].targets).
+        #[arg(long, value_delimiter = ',', value_name = "TARGET")]
+        targets: Vec<String>,
+        /// Cross-compile using a named [remotes.<NAME>] toolchain configuration.
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
+    },
+    /// Inspect exported shared-library symbols and gate ABI breaks against a base revision.
+    Abi {
+        /// Base git revision to compare against.
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Head git revision to compare (requires --base; defaults to working tree).
+        #[arg(long, value_name = "REF")]
+        head: Option<String>,
+        /// Specific shared-library CMake target(s) to check (overrides [abi].targets).
         #[arg(long, value_delimiter = ',', value_name = "TARGET")]
         targets: Vec<String>,
         /// Cross-compile using a named [remotes.<NAME>] toolchain configuration.
@@ -289,6 +305,32 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 jobs,
             };
             cmd::size::run(&project, &config, &probes, &out, &runner, &opts)
+        }
+        Command::Abi {
+            base,
+            head,
+            targets,
+            remote,
+        } => {
+            if base.is_none() && head.is_some() {
+                return Err(Error::Usage("--head requires --base".into()));
+            }
+            let remote_ref = match remote.as_deref() {
+                Some(name) => Some((name, config.remote(name)?)),
+                None => None,
+            };
+            let targets = pick(targets, &config.abi.targets);
+            let mut needs = toolchain::abi_needs(base.is_some());
+            needs.extend(toolchain::launcher_need(&config.project));
+            let probes = toolchain::require(&runner, &project.root, "abi", &needs)?;
+            let opts = cmd::abi::Options {
+                base: base.as_deref(),
+                head: head.as_deref(),
+                targets,
+                remote: remote_ref,
+                jobs,
+            };
+            cmd::abi::run(&project, &config, &probes, &out, &runner, &opts)
         }
         Command::Check {
             tools,

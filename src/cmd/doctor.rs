@@ -56,6 +56,7 @@ pub fn run(
                 | Tool::LlvmStrip
                 | Tool::Strip
                 | Tool::Bloaty
+                | Tool::Abidiff
         ) {
             " (optional)"
         } else {
@@ -80,6 +81,7 @@ pub fn run(
         ),
         ("bench", with_launcher(toolchain::bench_needs())),
         ("size", with_launcher(toolchain::size_needs(false))),
+        ("abi", with_launcher(toolchain::abi_needs(false))),
     ];
     // Each unmet need, with every subcommand that has it, in first-seen order.
     let mut unmet: Vec<(Need, Vec<&str>)> = Vec::new();

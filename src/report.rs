@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::abi::{LibraryAbi, LibraryDiff};
 use crate::bench::Benchmark;
 use crate::bench::compare::{BenchVerdict, Class};
 use crate::dynamic::coverage::Coverage;
@@ -41,6 +42,10 @@ pub struct Report<'a> {
     pub sizes: Option<&'a [TargetSize]>,
     /// Per-target size deltas, from `temper size --base`.
     pub size_comparison: Option<&'a [TargetDelta]>,
+    /// Exported symbol inventories, from `temper abi`.
+    pub abi: Option<&'a [LibraryAbi]>,
+    /// Per-library ABI diffs, from `temper abi --base`.
+    pub abi_comparison: Option<&'a [LibraryDiff]>,
 }
 
 /// One target's outcome in a multi-target `temper bench --remote a,b` matrix run.
@@ -183,6 +188,12 @@ impl Report<'_> {
         }
         if let Some(size_comparison) = self.size_comparison {
             json["size_comparison"] = size_comparison.iter().map(TargetDelta::json).collect();
+        }
+        if let Some(abi) = self.abi {
+            json["abi"] = abi.iter().map(LibraryAbi::json).collect();
+        }
+        if let Some(abi_comparison) = self.abi_comparison {
+            json["abi_comparison"] = abi_comparison.iter().map(LibraryDiff::json).collect();
         }
         json
     }
@@ -451,6 +462,82 @@ impl Report<'_> {
                 );
             }
         }
+        if let Some(libs) = self.abi {
+            if self.abi_comparison.is_none() {
+                md.push_str("\n## Shared-library ABI inventory\n\n");
+                let rows = libs.iter().map(|l| {
+                    vec![
+                        l.target.clone(),
+                        l.artifact.clone(),
+                        l.symbols.len().to_string(),
+                    ]
+                });
+                table(&mut md, &["Library", "Artifact", "Exported symbols"], rows);
+            }
+        }
+        if let Some(diffs) = self.abi_comparison {
+            md.push_str("\n## ABI comparison\n\n");
+            let fmt_cnt = |c: Option<usize>| c.map_or_else(|| "-".into(), |n| n.to_string());
+            let rows = diffs.iter().map(|d| {
+                vec![
+                    d.target.clone(),
+                    fmt_cnt(d.base_count),
+                    fmt_cnt(d.head_count),
+                    d.removed.len().to_string(),
+                    d.changed.len().to_string(),
+                    d.added.len().to_string(),
+                    d.class.as_str().to_owned(),
+                ]
+            });
+            table(
+                &mut md,
+                &[
+                    "Library", "Base", "Head", "Removed", "Changed", "Added", "Class",
+                ],
+                rows,
+            );
+            for d in diffs {
+                let mut detail_rows = Vec::new();
+                for s in &d.removed {
+                    detail_rows.push(vec![
+                        "removed".to_owned(),
+                        s.kind.to_string(),
+                        s.demangled.clone(),
+                        s.detail.clone(),
+                    ]);
+                }
+                for s in &d.changed {
+                    detail_rows.push(vec![
+                        "changed".to_owned(),
+                        s.kind.to_string(),
+                        s.demangled.clone(),
+                        s.detail.clone(),
+                    ]);
+                }
+                for s in &d.added {
+                    detail_rows.push(vec![
+                        "added".to_owned(),
+                        s.kind.to_string(),
+                        s.demangled.clone(),
+                        s.detail.clone(),
+                    ]);
+                }
+                if !detail_rows.is_empty() {
+                    md.push_str(&format!("\n### Symbol changes: {}\n\n", d.target));
+                    table(
+                        &mut md,
+                        &["Change", "Type", "Symbol", "Detail"],
+                        detail_rows,
+                    );
+                }
+                if let Some(summary) = &d.abidiff_summary {
+                    md.push_str(&format!(
+                        "\n### abidiff summary: {}\n\n```text\n{summary}\n```\n",
+                        d.target
+                    ));
+                }
+            }
+        }
         if !self.findings.is_empty() {
             md.push_str("\n## Findings\n\n");
             let rows = self.sorted().into_iter().map(|f| {
@@ -673,6 +760,8 @@ mod tests {
             matrix: None,
             sizes: None,
             size_comparison: None,
+            abi: None,
+            abi_comparison: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();
@@ -756,6 +845,8 @@ mod tests {
             matrix: Some(&matrix),
             sizes: None,
             size_comparison: None,
+            abi: None,
+            abi_comparison: None,
         };
         let json = report.json();
         assert_eq!(json["matrix"].as_array().unwrap().len(), 2);

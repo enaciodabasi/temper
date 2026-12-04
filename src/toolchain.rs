@@ -71,11 +71,12 @@ pub enum Tool {
     LlvmStrip,
     Strip,
     Bloaty,
+    Abidiff,
 }
 
 /// Each tool with its program name and what to install to get it, in report order.
 #[rustfmt::skip]
-const TOOLS: [(Tool, &str, &str); 26] = [
+const TOOLS: [(Tool, &str, &str); 27] = [
     (Tool::Cmake, "cmake", "CMake >= 3.20"),
     (Tool::Ctest, "ctest", "CMake >= 3.20"),
     (Tool::Ninja, "ninja", "Ninja"),
@@ -102,6 +103,7 @@ const TOOLS: [(Tool, &str, &str); 26] = [
     (Tool::LlvmStrip, "llvm-strip", "LLVM >= 17"),
     (Tool::Strip, "strip", "binutils"),
     (Tool::Bloaty, "bloaty", "bloaty"),
+    (Tool::Abidiff, "abidiff", "abigail-tools"),
 ];
 
 impl Tool {
@@ -171,6 +173,7 @@ impl fmt::Display for Need {
 
 const SANITIZER_COMPILERS: &[Tool] = &[Tool::ClangXx, Tool::Gxx];
 const SIZE_TOOLS: &[Tool] = &[Tool::LlvmSize, Tool::Size];
+const NM_TOOLS: &[Tool] = &[Tool::LlvmNm, Tool::Nm];
 const COVERAGE_SETS: &[&[Tool]] = &[
     &[Tool::ClangXx, Tool::LlvmProfdata, Tool::LlvmCov],
     &[Tool::Gxx, Tool::Gcov],
@@ -237,6 +240,18 @@ pub fn strip_tool(probes: &Probes) -> Option<Tool> {
     [Tool::LlvmStrip, Tool::Strip]
         .into_iter()
         .find(|&t| probes.found(t))
+}
+
+pub fn abi_needs(compare: bool) -> Vec<Need> {
+    let mut needs = vec![Need::One(Tool::Cmake), Need::AnyOf(NM_TOOLS)];
+    if compare {
+        needs.push(Need::One(Tool::Git));
+    }
+    needs
+}
+
+pub fn has_abidiff(probes: &Probes) -> bool {
+    probes.found(Tool::Abidiff)
 }
 
 /// Whether a probed program could be started, and the version it reported.

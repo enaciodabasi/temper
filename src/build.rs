@@ -28,6 +28,7 @@ pub enum Profile {
     Coverage,
     Bench,
     Size,
+    Abi,
 }
 
 impl Profile {
@@ -49,12 +50,14 @@ impl Profile {
             Profile::Coverage => "coverage",
             Profile::Bench => "bench",
             Profile::Size => "size",
+            Profile::Abi => "abi",
         }
     }
 
     fn build_type(self) -> &'static str {
         match self {
             Profile::Bench | Profile::Size => "Release",
+            Profile::Abi => "RelWithDebInfo",
             _ => "Debug",
         }
     }
@@ -85,7 +88,7 @@ impl Profile {
                 "-g",
             ],
             Profile::Bench => &["-g"],
-            Profile::Size => &[],
+            Profile::Size | Profile::Abi => &[],
         }
     }
 
@@ -95,7 +98,9 @@ impl Profile {
             Profile::Tsan => &["-fsanitize=thread"],
             Profile::Msan => &["-fsanitize=memory"],
             Profile::Coverage => &["-fprofile-instr-generate"],
-            Profile::Static | Profile::Valgrind | Profile::Bench | Profile::Size => &[],
+            Profile::Static | Profile::Valgrind | Profile::Bench | Profile::Size | Profile::Abi => {
+                &[]
+            }
         }
     }
 

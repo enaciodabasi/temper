@@ -331,6 +331,8 @@ fn write_report(
         matrix: None,
         sizes,
         size_comparison,
+        abi: None,
+        abi_comparison: None,
     }
     .write(out, report::step_summary().as_deref())
 }

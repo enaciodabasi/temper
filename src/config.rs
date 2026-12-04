@@ -22,6 +22,7 @@ pub struct Config {
     pub dynamic: DynamicConfig,
     pub bench: BenchConfig,
     pub size: SizeConfig,
+    pub abi: AbiConfig,
     pub remotes: BTreeMap<String, RemoteConfig>,
 }
 
@@ -226,6 +227,30 @@ impl Default for SizeConfig {
             max_bytes: None,
             top_symbols: 15,
             include_shared_libs: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AbiConfig {
+    /// Specific shared-library CMake targets to check. Empty = all shared libraries.
+    pub targets: Vec<String>,
+    /// Glob patterns (matched against mangled or demangled symbol names) to ignore.
+    pub ignore_symbols: Vec<String>,
+    /// Fail the gate when an exported symbol is added (strict ABI freeze).
+    pub fail_on_added: bool,
+    /// Run `abidiff` (libabigail) in addition to `nm -D` when installed.
+    pub use_abidiff: bool,
+}
+
+impl Default for AbiConfig {
+    fn default() -> Self {
+        Self {
+            targets: Vec::new(),
+            ignore_symbols: Vec::new(),
+            fail_on_added: false,
+            use_abidiff: true,
         }
     }
 }
