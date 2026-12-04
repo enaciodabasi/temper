@@ -326,6 +326,8 @@ fn write_report(
         abi_comparison,
         build_time: None,
         build_time_comparison: None,
+        mem: None,
+        mem_comparison: None,
     }
     .write(out, report::step_summary().as_deref())
 }

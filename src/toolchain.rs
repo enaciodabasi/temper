@@ -259,6 +259,18 @@ pub fn build_time_needs(compare: bool) -> Vec<Need> {
     needs
 }
 
+pub fn mem_needs(compare: bool) -> Vec<Need> {
+    let mut needs = vec![
+        Need::One(Tool::Cmake),
+        Need::One(Tool::Ctest),
+        Need::One(Tool::Valgrind),
+    ];
+    if compare {
+        needs.push(Need::One(Tool::Git));
+    }
+    needs
+}
+
 pub fn has_abidiff(probes: &Probes) -> bool {
     probes.found(Tool::Abidiff)
 }

@@ -102,6 +102,14 @@ pub fn run(
             }
         }
     }
+    let mem_missing = probes.unmet(&toolchain::mem_needs(false));
+    let mem_state = if mem_missing.is_empty() {
+        "ok".to_owned()
+    } else {
+        let names: Vec<_> = mem_missing.iter().map(Need::to_string).collect();
+        format!("missing {} (optional)", names.join(", "))
+    };
+    println!("{:<13} {mem_state}", "mem:");
 
     if let (Some((std, _)), Some(cxx)) = (&standard, &cxx) {
         if *std >= CxxStandard::CXX23 && cxx.lacks_cxx23() {

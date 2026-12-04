@@ -7,6 +7,7 @@ pub mod check;
 pub mod doctor;
 pub mod dynamic;
 pub mod init;
+pub mod mem;
 pub mod size;
 pub mod r#static;
 
@@ -85,6 +86,8 @@ pub(crate) fn write_findings_report_with_env(
         abi_comparison: None,
         build_time: None,
         build_time_comparison: None,
+        mem: None,
+        mem_comparison: None,
     };
     report.write(out, report::step_summary().as_deref())
 }

@@ -20,6 +20,7 @@ pub mod dynamic;
 pub mod error;
 pub mod exec;
 pub mod findings;
+pub mod mem;
 pub mod output;
 pub mod project;
 pub mod remote;
@@ -156,6 +157,21 @@ pub enum Command {
         #[arg(long, value_name = "REF")]
         head: Option<String>,
         /// Number of slowest translation units, headers, and templates to report (overrides [build_time].top).
+        #[arg(long, value_name = "N")]
+        top: Option<usize>,
+    },
+    /// Measure runtime heap memory and allocations via Valgrind DHAT, optionally gating regressions.
+    Mem {
+        /// Base git revision to compare against.
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Head git revision to compare (requires --base; defaults to working tree).
+        #[arg(long, value_name = "REF")]
+        head: Option<String>,
+        /// Only run CTest test names matching this regex.
+        #[arg(long, value_name = "REGEX")]
+        filter: Option<String>,
+        /// Number of top allocation sites to report per test (overrides [mem].top_sites).
         #[arg(long, value_name = "N")]
         top: Option<usize>,
     },
@@ -388,6 +404,26 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 jobs,
             };
             cmd::build_time::run(&project, &config, &probes, &out, &runner, &opts)
+        }
+        Command::Mem {
+            base,
+            head,
+            filter,
+            top,
+        } => {
+            if base.is_none() && head.is_some() {
+                return Err(Error::Usage("--head requires --base".into()));
+            }
+            let needs = toolchain::mem_needs(base.is_some());
+            let probes = toolchain::require(&runner, &project.root, "mem", &needs)?;
+            let opts = cmd::mem::Options {
+                base: base.as_deref(),
+                head: head.as_deref(),
+                filter: filter.as_deref(),
+                top: *top,
+                jobs,
+            };
+            cmd::mem::run(&project, &config, &probes, &out, &runner, &opts)
         }
         Command::Check {
             tools,

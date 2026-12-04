@@ -24,6 +24,7 @@ pub struct Config {
     pub size: SizeConfig,
     pub abi: AbiConfig,
     pub build_time: BuildTimeConfig,
+    pub mem: MemConfig,
     pub remotes: BTreeMap<String, RemoteConfig>,
 }
 
@@ -291,6 +292,54 @@ impl Default for BuildTimeConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemConfig {
+    /// Specific CTest test names to profile. Empty means all discovered CTest tests.
+    pub tests: Vec<String>,
+    /// Extra arguments passed to `ctest --show-only=json-v1`.
+    pub ctest_args: Vec<String>,
+    /// Per-test timeout in seconds.
+    pub test_timeout_s: NonZeroU32,
+    /// Number of top allocation sites to show per test in reports.
+    pub top_sites: usize,
+    /// Maximum allowed peak heap growth percentage in `--base` comparison before failing.
+    #[serde(deserialize_with = "non_negative")]
+    pub max_peak_delta_pct: f64,
+    /// Optional maximum allowed peak heap growth in bytes in `--base` comparison.
+    pub max_peak_delta_bytes: Option<u64>,
+    /// Optional maximum allowed total allocated bytes growth percentage in `--base` comparison.
+    #[serde(deserialize_with = "opt_non_negative")]
+    pub max_total_delta_pct: Option<f64>,
+    /// Optional maximum allowed allocation count growth percentage in `--base` comparison.
+    #[serde(deserialize_with = "opt_non_negative")]
+    pub max_allocs_delta_pct: Option<f64>,
+    /// Optional absolute maximum peak heap bytes per test (gates even without `--base`).
+    pub max_peak_bytes: Option<u64>,
+    /// Optional absolute maximum total allocated bytes per test (gates even without `--base`).
+    pub max_total_bytes: Option<u64>,
+    /// Optional absolute maximum allocation count per test (gates even without `--base`).
+    pub max_allocs: Option<u64>,
+}
+
+impl Default for MemConfig {
+    fn default() -> Self {
+        Self {
+            tests: Vec::new(),
+            ctest_args: Vec::new(),
+            test_timeout_s: NonZeroU32::new(300).expect("nonzero"),
+            top_sites: 10,
+            max_peak_delta_pct: 10.0,
+            max_peak_delta_bytes: None,
+            max_total_delta_pct: None,
+            max_allocs_delta_pct: None,
+            max_peak_bytes: None,
+            max_total_bytes: None,
+            max_allocs: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum StaticTool {
@@ -388,6 +437,11 @@ fn probability<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
 fn non_negative<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     let v = f64::deserialize(d)?;
     checked(v, v >= 0.0, "a number of at least 0")
+}
+
+fn opt_non_negative<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let v = f64::deserialize(d)?;
+    checked(v, v >= 0.0, "a number of at least 0").map(Some)
 }
 
 fn percentage<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {

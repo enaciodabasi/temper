@@ -87,7 +87,7 @@ fn ac1_r10_each_profile_builds_in_its_own_dir() {
             Profile::Bench | Profile::Size | Profile::BuildTime => {
                 cache.contains("CMAKE_BUILD_TYPE:STRING=Release")
             }
-            Profile::Abi => cache.contains("CMAKE_BUILD_TYPE:STRING=RelWithDebInfo"),
+            Profile::Abi | Profile::Mem => cache.contains("CMAKE_BUILD_TYPE:STRING=RelWithDebInfo"),
         };
         assert!(ok, "{}: expected profile flags in cache", profile.name());
         let log = out

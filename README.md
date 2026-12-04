@@ -240,6 +240,24 @@ temper build-time --top 20
 temper build-time --base main
 ```
 
+### `temper mem`
+
+Builds the `mem` (`RelWithDebInfo`) profile, runs CTest test cases under Valgrind DHAT
+(`valgrind --tool=dhat`), and writes `<out>/mem/report.json` and `<out>/mem/report.md`.
+
+- Without `--base`: reports per-test peak heap (`At t-gmax`), total allocated bytes, allocation
+  count, bytes live at exit, and top allocation sites; gates against optional `max_peak_bytes`,
+  `max_total_bytes`, and `max_allocs`.
+- With `--base REF`: builds `REF` (and optional `--head REF`) in detached worktrees and gates
+  peak heap, total allocated bytes, and allocation count regressions against `max_peak_delta_pct`,
+  `max_peak_delta_bytes`, `max_total_delta_pct`, `max_allocs_delta_pct`, and any absolute ceilings.
+
+```sh
+temper mem
+temper mem --filter alloc
+temper mem --base main --top 15
+```
+
 ### `temper check`
 
 Runs `static` and `dynamic` (and `bench` when `--bench` or `--base REF` is passed) in a single
@@ -319,6 +337,19 @@ max_delta_pct = 15.0        # maximum allowed total compile-time growth (%) in -
 # max_delta_ms = 5000       # optional maximum allowed total compile-time growth (ms) in --base
 # max_total_ms = 60000      # optional absolute ceiling for total TU compile time (ms)
 # max_tu_ms = 10000         # optional absolute ceiling for any single translation unit (ms)
+
+[mem]
+tests = []                  # empty = profile all discovered CTest tests
+ctest_args = []             # extra arguments passed to ctest --show-only=json-v1
+test_timeout_s = 300        # per-test timeout in seconds
+top_sites = 10              # top allocation sites reported per test
+max_peak_delta_pct = 10.0   # maximum allowed peak heap growth (%) in --base comparison
+# max_peak_delta_bytes = 65536 # optional maximum allowed peak heap growth (bytes) in --base
+# max_total_delta_pct = 20.0   # optional maximum allowed total allocated bytes growth (%)
+# max_allocs_delta_pct = 20.0  # optional maximum allowed allocation count growth (%)
+# max_peak_bytes = 1048576     # optional absolute ceiling for peak heap bytes per test
+# max_total_bytes = 4194304    # optional absolute ceiling for total allocated bytes per test
+# max_allocs = 10000           # optional absolute ceiling for allocation count per test
 
 # [remotes.rpi4]            # named SSH target for `temper doctor --remote` / `temper bench --remote`
 # host = "pi@192.168.1.42"  # SSH destination or ~/.ssh/config alias

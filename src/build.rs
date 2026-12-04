@@ -30,6 +30,7 @@ pub enum Profile {
     Size,
     Abi,
     BuildTime,
+    Mem,
 }
 
 impl Profile {
@@ -53,13 +54,14 @@ impl Profile {
             Profile::Size => "size",
             Profile::Abi => "abi",
             Profile::BuildTime => "build-time",
+            Profile::Mem => "mem",
         }
     }
 
     fn build_type(self) -> &'static str {
         match self {
             Profile::Bench | Profile::Size | Profile::BuildTime => "Release",
-            Profile::Abi => "RelWithDebInfo",
+            Profile::Abi | Profile::Mem => "RelWithDebInfo",
             _ => "Debug",
         }
     }
@@ -90,7 +92,7 @@ impl Profile {
                 "-g",
             ],
             Profile::Bench => &["-g"],
-            Profile::Size | Profile::Abi | Profile::BuildTime => &[],
+            Profile::Size | Profile::Abi | Profile::BuildTime | Profile::Mem => &[],
         }
     }
 
@@ -105,7 +107,8 @@ impl Profile {
             | Profile::Bench
             | Profile::Size
             | Profile::Abi
-            | Profile::BuildTime => &[],
+            | Profile::BuildTime
+            | Profile::Mem => &[],
         }
     }
 

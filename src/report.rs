@@ -16,6 +16,7 @@ use crate::build_time::{BuildTimeComparison, BuildTimeProfile};
 use crate::dynamic::coverage::Coverage;
 use crate::error::{Error, Result, Verdict};
 use crate::findings::{Finding, State, ToolError, level_str};
+use crate::mem::{MemComparison, MemProfile};
 use crate::sarif::ToolInfo;
 use crate::size::{TargetDelta, TargetSize};
 
@@ -51,6 +52,10 @@ pub struct Report<'a> {
     pub build_time: Option<&'a BuildTimeProfile>,
     /// Build-time comparison, from `temper build-time --base`.
     pub build_time_comparison: Option<&'a BuildTimeComparison>,
+    /// Runtime heap memory profile, from `temper mem`.
+    pub mem: Option<&'a MemProfile>,
+    /// Runtime heap memory comparison, from `temper mem --base`.
+    pub mem_comparison: Option<&'a MemComparison>,
 }
 
 /// One target's outcome in a multi-target `temper bench --remote a,b` matrix run.
@@ -205,6 +210,12 @@ impl Report<'_> {
         }
         if let Some(build_time_comparison) = self.build_time_comparison {
             json["build_time_comparison"] = build_time_comparison.json();
+        }
+        if let Some(mem) = self.mem {
+            json["mem"] = mem.json();
+        }
+        if let Some(mem_comparison) = self.mem_comparison {
+            json["mem_comparison"] = mem_comparison.json();
         }
         json
     }
@@ -679,6 +690,86 @@ impl Report<'_> {
                 );
             }
         }
+        if let Some(cmp) = self.mem_comparison {
+            md.push_str("\n## Memory Comparison\n\n");
+            let rows = cmp.deltas.iter().map(|d| {
+                let peak_delta = match d.peak_delta_pct {
+                    Some(pct) => format!("{} ({pct:+.1}%)", fmt_delta_bytes(d.peak_delta_bytes)),
+                    None => fmt_delta_bytes(d.peak_delta_bytes),
+                };
+                let alloc_delta = match d.allocs_delta_pct {
+                    Some(pct) => format!("{:+} ({pct:+.1}%)", d.allocs_delta),
+                    None => format!("{:+}", d.allocs_delta),
+                };
+                vec![
+                    d.name.clone(),
+                    d.base_peak_bytes.map_or_else(|| "-".into(), fmt_bytes),
+                    d.head_peak_bytes.map_or_else(|| "-".into(), fmt_bytes),
+                    peak_delta,
+                    alloc_delta,
+                    d.status.as_str().to_owned(),
+                ]
+            });
+            table(
+                &mut md,
+                &[
+                    "Test",
+                    "Base Peak",
+                    "Head Peak",
+                    "Peak Delta",
+                    "Allocs Delta",
+                    "Status",
+                ],
+                rows,
+            );
+            if !cmp.gate_reasons.is_empty() {
+                md.push('\n');
+                for r in &cmp.gate_reasons {
+                    md.push_str(&format!("- Gate: {r}\n"));
+                }
+            }
+        }
+        if let Some(mem) = self.mem {
+            md.push_str("\n## Memory Profile\n\n");
+            if mem.tests.is_empty() {
+                md.push_str("No tests were profiled.\n");
+            } else {
+                let rows = mem.tests.iter().map(|t| {
+                    vec![
+                        t.name.clone(),
+                        fmt_bytes(t.peak_bytes),
+                        fmt_bytes(t.total_bytes),
+                        t.total_blocks.to_string(),
+                        fmt_bytes(t.end_bytes),
+                    ]
+                });
+                table(
+                    &mut md,
+                    &["Test", "Peak Heap", "Total Allocated", "Allocs", "At Exit"],
+                    rows,
+                );
+                if !mem.gate_reasons.is_empty() && self.mem_comparison.is_none() {
+                    md.push('\n');
+                    for r in &mem.gate_reasons {
+                        md.push_str(&format!("- Gate: {r}\n"));
+                    }
+                }
+                for t in &mem.tests {
+                    if !t.top_sites.is_empty() {
+                        md.push_str(&format!("\n### Top Allocation Sites: `{}`\n\n", t.name));
+                        let site_rows = t.top_sites.iter().map(|s| {
+                            vec![
+                                s.location.clone(),
+                                fmt_bytes(s.peak_bytes),
+                                fmt_bytes(s.total_bytes),
+                                s.total_blocks.to_string(),
+                            ]
+                        });
+                        table(&mut md, &["Location", "Peak", "Total", "Allocs"], site_rows);
+                    }
+                }
+            }
+        }
         if !self.findings.is_empty() {
             md.push_str("\n## Findings\n\n");
             let rows = self.sorted().into_iter().map(|f| {
@@ -926,6 +1017,8 @@ mod tests {
             abi_comparison: None,
             build_time: None,
             build_time_comparison: None,
+            mem: None,
+            mem_comparison: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();
@@ -1013,6 +1106,8 @@ mod tests {
             abi_comparison: None,
             build_time: None,
             build_time_comparison: None,
+            mem: None,
+            mem_comparison: None,
         };
         let json = report.json();
         assert_eq!(json["matrix"].as_array().unwrap().len(), 2);
