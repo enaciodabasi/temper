@@ -152,6 +152,8 @@ pub fn run(
         size_comparison: None,
         abi: None,
         abi_comparison: None,
+        build_time: None,
+        build_time_comparison: None,
     }
     .write(&out, report::step_summary().as_deref())?;
 
@@ -480,6 +482,8 @@ fn write_report(
         size_comparison: None,
         abi: None,
         abi_comparison: None,
+        build_time: None,
+        build_time_comparison: None,
     }
     .write(out, step_summary)
 }

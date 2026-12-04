@@ -10,6 +10,7 @@ pub mod analyzers;
 pub mod baseline;
 pub mod bench;
 pub mod build;
+pub mod build_time;
 pub mod changed;
 pub mod cmd;
 pub mod compdb;
@@ -145,6 +146,18 @@ pub enum Command {
         /// Cross-compile using a named [remotes.<NAME>] toolchain configuration.
         #[arg(long, value_name = "NAME")]
         remote: Option<String>,
+    },
+    /// Profile compile times via .ninja_log and Clang -ftime-trace, optionally gating regressions.
+    BuildTime {
+        /// Base git revision to compare against.
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Head git revision to compare (requires --base; defaults to working tree).
+        #[arg(long, value_name = "REF")]
+        head: Option<String>,
+        /// Number of slowest translation units, headers, and templates to report (overrides [build_time].top).
+        #[arg(long, value_name = "N")]
+        top: Option<usize>,
     },
     /// Run static analysis, dynamic checks, and optionally benchmarks in one command.
     Check {
@@ -361,6 +374,20 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 jobs,
             };
             cmd::abi::run(&project, &config, &probes, &out, &runner, &opts)
+        }
+        Command::BuildTime { base, head, top } => {
+            if base.is_none() && head.is_some() {
+                return Err(Error::Usage("--head requires --base".into()));
+            }
+            let needs = toolchain::build_time_needs(base.is_some());
+            let probes = toolchain::require(&runner, &project.root, "build-time", &needs)?;
+            let opts = cmd::build_time::Options {
+                base: base.as_deref(),
+                head: head.as_deref(),
+                top: *top,
+                jobs,
+            };
+            cmd::build_time::run(&project, &config, &probes, &out, &runner, &opts)
         }
         Command::Check {
             tools,

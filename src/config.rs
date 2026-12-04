@@ -23,6 +23,7 @@ pub struct Config {
     pub bench: BenchConfig,
     pub size: SizeConfig,
     pub abi: AbiConfig,
+    pub build_time: BuildTimeConfig,
     pub remotes: BTreeMap<String, RemoteConfig>,
 }
 
@@ -256,6 +257,34 @@ impl Default for AbiConfig {
             ignore_symbols: Vec::new(),
             fail_on_added: false,
             use_abidiff: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildTimeConfig {
+    /// Number of slowest translation units, headers, and templates to show in reports.
+    pub top: usize,
+    /// Maximum allowed total compile-time growth percentage in `--base` comparison before failing.
+    #[serde(deserialize_with = "non_negative")]
+    pub max_delta_pct: f64,
+    /// Optional maximum allowed total compile-time growth in milliseconds in `--base` comparison.
+    pub max_delta_ms: Option<u64>,
+    /// Optional absolute maximum total compile time in milliseconds (gates even without `--base`).
+    pub max_total_ms: Option<u64>,
+    /// Optional absolute maximum single translation unit compile time in milliseconds.
+    pub max_tu_ms: Option<u64>,
+}
+
+impl Default for BuildTimeConfig {
+    fn default() -> Self {
+        Self {
+            top: 15,
+            max_delta_pct: 15.0,
+            max_delta_ms: None,
+            max_total_ms: None,
+            max_tu_ms: None,
         }
     }
 }

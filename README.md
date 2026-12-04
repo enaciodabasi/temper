@@ -18,6 +18,9 @@ in one CLI binary (GPL-3.0-only).
   regressions or template bloat against `--base REF` or `max_bytes`.
 - **`abi`**: inspect exported symbols of shared libraries (`.so`) using `llvm-nm`/`nm -D` and
   optional `abidiff` (`libabigail`), and gate accidental ABI breaks against `--base REF`.
+- **`build-time`**: profile compile times via `.ninja_log` and Clang `-ftime-trace`, report slowest
+  translation units, heaviest headers, and heaviest template instantiations, and gate compile-time
+  regressions against `--base REF` or absolute millisecond limits.
 - **`check`**: run `static`, `dynamic`, and optionally `bench` in one command and write a unified
   summary report under `<out>/check/`.
 
@@ -217,6 +220,26 @@ temper abi --base main --targets core
 temper abi --base HEAD~1 --head HEAD --remote rpi4
 ```
 
+### `temper build-time`
+
+Runs a clean `build-time` (`Release`, compiler launchers disabled) build, parses per-translation-unit
+compile durations from `.ninja_log` and (when compiling with Clang) injects `-ftime-trace` to
+aggregate heaviest `#include`d headers and C++ template instantiations, writing
+`<out>/build-time/report.json` and `<out>/build-time/report.md`.
+
+- Without `--base`: reports wall-clock build time, total TU compile time, slowest translation units,
+  heaviest headers, and heaviest template instantiations; gates against optional `max_total_ms` /
+  `max_tu_ms`.
+- With `--base REF`: builds `REF` (and optional `--head REF`) in detached worktrees, reports slowest
+  regressing translation units, and gates total compile-time growth against `max_delta_pct` /
+  `max_delta_ms`.
+
+```sh
+temper build-time
+temper build-time --top 20
+temper build-time --base main
+```
+
 ### `temper check`
 
 Runs `static` and `dynamic` (and `bench` when `--bench` or `--base REF` is passed) in a single
@@ -288,6 +311,13 @@ targets = []                # empty = auto-discover all shared libraries (.so)
 ignore_symbols = []         # glob patterns (mangled or demangled) excluded from ABI diff
 fail_on_added = false       # true = treat newly added exported symbols as breaking
 use_abidiff = true          # also run abidiff (libabigail) when installed
+
+[build_time]
+top = 15                    # slowest TUs, heaviest headers, and heaviest templates to report
+max_delta_pct = 15.0        # maximum allowed total compile-time growth (%) in --base comparison
+# max_delta_ms = 5000       # optional maximum allowed total compile-time growth (ms) in --base
+# max_total_ms = 60000      # optional absolute ceiling for total TU compile time (ms)
+# max_tu_ms = 10000         # optional absolute ceiling for any single translation unit (ms)
 
 # [remotes.rpi4]            # named SSH target for `temper doctor --remote` / `temper bench --remote`
 # host = "pi@192.168.1.42"  # SSH destination or ~/.ssh/config alias

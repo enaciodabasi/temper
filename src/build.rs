@@ -29,6 +29,7 @@ pub enum Profile {
     Bench,
     Size,
     Abi,
+    BuildTime,
 }
 
 impl Profile {
@@ -51,12 +52,13 @@ impl Profile {
             Profile::Bench => "bench",
             Profile::Size => "size",
             Profile::Abi => "abi",
+            Profile::BuildTime => "build-time",
         }
     }
 
     fn build_type(self) -> &'static str {
         match self {
-            Profile::Bench | Profile::Size => "Release",
+            Profile::Bench | Profile::Size | Profile::BuildTime => "Release",
             Profile::Abi => "RelWithDebInfo",
             _ => "Debug",
         }
@@ -88,7 +90,7 @@ impl Profile {
                 "-g",
             ],
             Profile::Bench => &["-g"],
-            Profile::Size | Profile::Abi => &[],
+            Profile::Size | Profile::Abi | Profile::BuildTime => &[],
         }
     }
 
@@ -98,9 +100,12 @@ impl Profile {
             Profile::Tsan => &["-fsanitize=thread"],
             Profile::Msan => &["-fsanitize=memory"],
             Profile::Coverage => &["-fprofile-instr-generate"],
-            Profile::Static | Profile::Valgrind | Profile::Bench | Profile::Size | Profile::Abi => {
-                &[]
-            }
+            Profile::Static
+            | Profile::Valgrind
+            | Profile::Bench
+            | Profile::Size
+            | Profile::Abi
+            | Profile::BuildTime => &[],
         }
     }
 
@@ -232,6 +237,30 @@ pub fn prepare(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
                 flags
             }
             Some(Family::Gcc | Family::Unknown) | None => return Ok(dir),
+        }
+    } else if profile == Profile::BuildTime {
+        // Probe configure first so `-ftime-trace` is injected only on Clang.
+        step(
+            ctx.runner,
+            &configure_cmd(&[], &[]),
+            &log,
+            "configure",
+            profile,
+        )?;
+        match detect_family(ctx.runner, &root, &dir)? {
+            Some(Family::Clang) => {
+                let flags: &[&str] = &["-ftime-trace"];
+                step(
+                    ctx.runner,
+                    &configure_cmd(flags, &[]),
+                    &log,
+                    "configure",
+                    profile,
+                )?;
+                flags
+            }
+            Some(Family::Gcc | Family::Unknown) => &[],
+            None => return Ok(dir),
         }
     } else {
         let (flags, link) = (profile.flags(), profile.link_flags());

@@ -77,6 +77,7 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "bench",
         "size",
         "abi",
+        "build-time",
         "check",
         "[project]",
         "[static]",
@@ -84,6 +85,7 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "[bench]",
         "[size]",
         "[abi]",
+        "[build_time]",
         "source_dir",
         "preset",
         "toolchain_file",
@@ -128,6 +130,9 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "ignore_symbols",
         "fail_on_added",
         "use_abidiff",
+        "max_delta_ms",
+        "max_total_ms",
+        "max_tu_ms",
         "--docker",
         "--docker-image",
         "130",
@@ -150,7 +155,15 @@ fn ac1_r37_readme_cli_examples_match_help() {
 
     let top_help = help_output(&["--help"]);
     let subcommands = [
-        "init", "doctor", "static", "dynamic", "bench", "size", "abi", "check",
+        "init",
+        "doctor",
+        "static",
+        "dynamic",
+        "bench",
+        "size",
+        "abi",
+        "build-time",
+        "check",
     ];
     let mut sub_help = BTreeMap::new();
     for sub in subcommands {
@@ -191,6 +204,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
                             | "--filter"
                             | "--targets"
                             | "--remote"
+                            | "--top"
                     )
                 {
                     skip_value = true;

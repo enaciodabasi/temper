@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::abi::{LibraryAbi, LibraryDiff};
 use crate::bench::Benchmark;
 use crate::bench::compare::{BenchVerdict, Class};
+use crate::build_time::{BuildTimeComparison, BuildTimeProfile};
 use crate::dynamic::coverage::Coverage;
 use crate::error::{Error, Result, Verdict};
 use crate::findings::{Finding, State, ToolError, level_str};
@@ -46,6 +47,10 @@ pub struct Report<'a> {
     pub abi: Option<&'a [LibraryAbi]>,
     /// Per-library ABI diffs, from `temper abi --base`.
     pub abi_comparison: Option<&'a [LibraryDiff]>,
+    /// Build-time profile, from `temper build-time`.
+    pub build_time: Option<&'a BuildTimeProfile>,
+    /// Build-time comparison, from `temper build-time --base`.
+    pub build_time_comparison: Option<&'a BuildTimeComparison>,
 }
 
 /// One target's outcome in a multi-target `temper bench --remote a,b` matrix run.
@@ -194,6 +199,12 @@ impl Report<'_> {
         }
         if let Some(abi_comparison) = self.abi_comparison {
             json["abi_comparison"] = abi_comparison.iter().map(LibraryDiff::json).collect();
+        }
+        if let Some(build_time) = self.build_time {
+            json["build_time"] = build_time.json();
+        }
+        if let Some(build_time_comparison) = self.build_time_comparison {
+            json["build_time_comparison"] = build_time_comparison.json();
         }
         json
     }
@@ -554,6 +565,120 @@ impl Report<'_> {
                 }
             }
         }
+        if let Some(cmp) = self.build_time_comparison {
+            md.push_str("\n## Build-Time Comparison\n\n");
+            let wall_delta = cmp.head_wall_ms as i64 - cmp.base_wall_ms as i64;
+            let wall_pct = if cmp.base_wall_ms == 0 {
+                if cmp.head_wall_ms == 0 { 0.0 } else { 100.0 }
+            } else {
+                (wall_delta as f64 / cmp.base_wall_ms as f64) * 100.0
+            };
+            let rows = vec![
+                vec![
+                    "Total TU compile time".to_owned(),
+                    fmt_ms(cmp.base_total_ms),
+                    fmt_ms(cmp.head_total_ms),
+                    format!("{} ({:+.1}%)", fmt_delta_ms(cmp.delta_ms), cmp.delta_pct),
+                    cmp.class.as_str().to_owned(),
+                ],
+                vec![
+                    "Wall-clock build time".to_owned(),
+                    fmt_ms(cmp.base_wall_ms),
+                    fmt_ms(cmp.head_wall_ms),
+                    format!("{} ({:+.1}%)", fmt_delta_ms(wall_delta), wall_pct),
+                    "-".to_owned(),
+                ],
+            ];
+            table(&mut md, &["Metric", "Base", "Head", "Delta", "Class"], rows);
+            if !cmp.reasons.is_empty() {
+                md.push('\n');
+                for r in &cmp.reasons {
+                    md.push_str(&format!("- Gate: {r}\n"));
+                }
+            }
+            if !cmp.top_regressions.is_empty() {
+                md.push_str("\n### Slowest Regressing Translation Units\n\n");
+                let rows = cmp.top_regressions.iter().map(|u| {
+                    vec![
+                        u.source.clone(),
+                        fmt_ms(u.base_ms),
+                        fmt_ms(u.head_ms),
+                        fmt_delta_ms(u.delta_ms),
+                    ]
+                });
+                table(&mut md, &["Source", "Base", "Head", "Delta"], rows);
+            }
+        }
+        if let Some(bt) = self.build_time {
+            md.push_str("\n## Build-Time Profile\n\n");
+            let trace_label = if bt.has_time_trace {
+                "Clang -ftime-trace + .ninja_log"
+            } else {
+                ".ninja_log"
+            };
+            table(
+                &mut md,
+                &["Metric", "Value"],
+                vec![
+                    vec!["Wall-clock build time".into(), fmt_ms(bt.wall_ms)],
+                    vec!["Total TU compile time".into(), fmt_ms(bt.total_tu_ms)],
+                    vec!["Translation units".into(), bt.unit_count.to_string()],
+                    vec!["Trace source".into(), trace_label.into()],
+                ],
+            );
+            if !bt.gate_reasons.is_empty() && self.build_time_comparison.is_none() {
+                md.push('\n');
+                for r in &bt.gate_reasons {
+                    md.push_str(&format!("- Gate: {r}\n"));
+                }
+            }
+            if bt.units.is_empty() {
+                md.push_str("\nNo timed translation units were recorded.\n");
+            } else {
+                md.push_str("\n### Slowest Translation Units\n\n");
+                if bt.has_time_trace {
+                    let rows = bt.units.iter().take(bt.top).map(|u| {
+                        vec![
+                            u.source.clone(),
+                            fmt_ms(u.duration_ms),
+                            u.frontend_ms.map_or_else(|| "-".into(), fmt_ms),
+                            u.backend_ms.map_or_else(|| "-".into(), fmt_ms),
+                        ]
+                    });
+                    table(&mut md, &["Source", "Total", "Frontend", "Backend"], rows);
+                } else {
+                    let rows = bt
+                        .units
+                        .iter()
+                        .take(bt.top)
+                        .map(|u| vec![u.source.clone(), fmt_ms(u.duration_ms)]);
+                    table(&mut md, &["Source", "Total"], rows);
+                }
+            }
+            if !bt.headers.is_empty() {
+                md.push_str("\n### Heaviest Headers (-ftime-trace)\n\n");
+                let rows = bt
+                    .headers
+                    .iter()
+                    .take(bt.top)
+                    .map(|h| vec![h.header.clone(), fmt_ms(h.total_ms), h.count.to_string()]);
+                table(&mut md, &["Header", "Total (inclusive)", "Includes"], rows);
+            }
+            if !bt.templates.is_empty() {
+                md.push_str("\n### Heaviest Template Instantiations (-ftime-trace)\n\n");
+                let rows = bt
+                    .templates
+                    .iter()
+                    .take(bt.top)
+                    .map(|t| vec![t.name.clone(), fmt_ms(t.total_ms), t.count.to_string()]);
+                table(&mut md, &["Template", "Total", "Count"], rows);
+            }
+            if !bt.has_time_trace && bt.unit_count > 0 {
+                md.push_str(
+                    "\n_Note: Header and template breakdowns require Clang (`-ftime-trace`)._\n",
+                );
+            }
+        }
         if !self.findings.is_empty() {
             md.push_str("\n## Findings\n\n");
             let rows = self.sorted().into_iter().map(|f| {
@@ -644,6 +769,27 @@ fn fmt_delta_bytes(d: i64) -> String {
         format!("{sign}{:.1} KiB ({d:+} B)", abs as f64 / 1024.0)
     } else {
         format!("{d:+} B")
+    }
+}
+
+fn fmt_ms(ms: u64) -> String {
+    if ms >= 1000 {
+        format!("{:.2} s ({ms} ms)", ms as f64 / 1000.0)
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+fn fmt_delta_ms(d: i64) -> String {
+    if d == 0 {
+        return "0 ms".to_owned();
+    }
+    let sign = if d > 0 { "+" } else { "-" };
+    let abs = d.unsigned_abs();
+    if abs >= 1000 {
+        format!("{sign}{:.2} s ({d:+} ms)", abs as f64 / 1000.0)
+    } else {
+        format!("{d:+} ms")
     }
 }
 
@@ -778,6 +924,8 @@ mod tests {
             size_comparison: None,
             abi: None,
             abi_comparison: None,
+            build_time: None,
+            build_time_comparison: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();
@@ -863,6 +1011,8 @@ mod tests {
             size_comparison: None,
             abi: None,
             abi_comparison: None,
+            build_time: None,
+            build_time_comparison: None,
         };
         let json = report.json();
         assert_eq!(json["matrix"].as_array().unwrap().len(), 2);

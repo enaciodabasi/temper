@@ -2,6 +2,7 @@
 
 pub mod abi;
 pub mod bench;
+pub mod build_time;
 pub mod check;
 pub mod doctor;
 pub mod dynamic;
@@ -82,6 +83,8 @@ pub(crate) fn write_findings_report_with_env(
         size_comparison: None,
         abi: None,
         abi_comparison: None,
+        build_time: None,
+        build_time_comparison: None,
     };
     report.write(out, report::step_summary().as_deref())
 }

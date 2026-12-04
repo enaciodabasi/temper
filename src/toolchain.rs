@@ -250,6 +250,14 @@ pub fn abi_needs(compare: bool) -> Vec<Need> {
     needs
 }
 
+pub fn build_time_needs(compare: bool) -> Vec<Need> {
+    let mut needs = vec![Need::One(Tool::Cmake)];
+    if compare {
+        needs.push(Need::One(Tool::Git));
+    }
+    needs
+}
+
 pub fn has_abidiff(probes: &Probes) -> bool {
     probes.found(Tool::Abidiff)
 }

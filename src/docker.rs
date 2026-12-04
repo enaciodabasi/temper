@@ -97,6 +97,7 @@ pub fn needs_rw_work(command: &Command) -> bool {
         Command::Bench { base, .. }
         | Command::Size { base, .. }
         | Command::Abi { base, .. }
+        | Command::BuildTime { base, .. }
         | Command::Check { base, .. } => base.is_some(),
         Command::Doctor { .. } | Command::Dynamic { .. } => false,
     }
@@ -360,6 +361,15 @@ fn inner_args(cli: &Cli, container_config: Option<&str>) -> Vec<String> {
             push_opt(&mut args, "--head", head.as_deref());
             push_csv(&mut args, "--targets", targets);
             push_opt(&mut args, "--remote", remote.as_deref());
+        }
+        Command::BuildTime { base, head, top } => {
+            args.push("build-time".to_owned());
+            push_opt(&mut args, "--base", base.as_deref());
+            push_opt(&mut args, "--head", head.as_deref());
+            if let Some(n) = top {
+                args.push("--top".to_owned());
+                args.push(n.to_string());
+            }
         }
         Command::Check {
             tools,
