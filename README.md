@@ -13,6 +13,9 @@ in one CLI binary (GPL-3.0-only).
 - **`bench`**: discover and run Google Benchmark executables, probe CPU noise, optionally pin to a
   CPU, and compare `--base REF` against the working tree or `--head REF` in temporary git worktrees
   using a two-sided Mann-Whitney U test.
+- **`size`**: build Release binaries, measure `.text`/`.rodata`/`.data`/`.bss`, stripped size, and
+  demangled top symbols (`llvm-size`/`size`, `llvm-nm`/`nm`, `llvm-strip`/`strip`), and gate
+  regressions or template bloat against `--base REF` or `max_bytes`.
 - **`check`**: run `static`, `dynamic`, and optionally `bench` in one command and write a unified
   summary report under `<out>/check/`.
 
@@ -158,6 +161,27 @@ temper bench --remote local,rpi4 --base main --filter BM_Sum
 temper bench --base HEAD~1 --head HEAD --filter BM_Sum
 ```
 
+### `temper size`
+
+Builds the `size` (`Release`) profile, discovers executable and shared-library targets via the
+CMake File API (or uses `size.targets` / `--targets`), measures `.text`/`.rodata`/`.data`/`.bss`
+sections (`llvm-size`/`size`), stripped binary size (`llvm-strip`/`strip`), and demangled top
+symbols (`llvm-nm`/`nm`), and writes `<out>/size/report.json` and `<out>/size/report.md`.
+
+- Without `--base`: reports per-target section breakdowns, stripped/file sizes, and top symbols
+  (gates if `[size].max_bytes` is configured).
+- With `--base REF`: builds `REF` (and optional `--head REF`) in detached worktrees, computes
+  section/stripped/symbol deltas (tagging template instantiations), and fails the gate on
+  regressions exceeding `max_delta_pct`, `max_delta_bytes`, or `max_bytes`.
+- With `--remote NAME`: cross-compiles locally using `[remotes.<NAME>]` toolchain overrides and
+  inspects the resulting ELF binaries.
+
+```sh
+temper size
+temper size --base main --targets app
+temper size --base HEAD~1 --head HEAD --remote rpi4
+```
+
 ### `temper check`
 
 Runs `static` and `dynamic` (and `bench` when `--bench` or `--base REF` is passed) in a single
@@ -213,6 +237,14 @@ rounds = 3                  # alternating rounds for --base comparison
 alpha = 0.05                # Mann-Whitney U significance level
 threshold_pct = 5.0         # minimum relative delta (%) to classify
 # cpu = 0                   # optional CPU index for taskset -c pinning
+
+[size]
+targets = []                # empty = auto-discover executables (and shared libraries)
+max_delta_pct = 5.0         # maximum allowed growth (%) in --base comparison
+# max_delta_bytes = 4096    # optional maximum allowed growth (bytes) in --base comparison
+# max_bytes = 1048576       # optional absolute size ceiling (bytes, gates head-only too)
+top_symbols = 15            # top symbols or symbol deltas to include per target
+include_shared_libs = true  # include shared libraries when auto-discovering targets
 
 # [remotes.rpi4]            # named SSH target for `temper doctor --remote` / `temper bench --remote`
 # host = "pi@192.168.1.42"  # SSH destination or ~/.ssh/config alias

@@ -34,6 +34,118 @@ pub struct Target {
     pub links_benchmark: bool,
 }
 
+/// Kind of binary target discovered from the CMake File API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetKind {
+    Executable,
+    SharedLibrary,
+}
+
+impl TargetKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Executable => "executable",
+            Self::SharedLibrary => "shared-library",
+        }
+    }
+}
+
+/// An executable or shared-library target discovered from the CMake File API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryTarget {
+    pub name: String,
+    pub kind: TargetKind,
+    pub artifact: PathBuf,
+}
+
+/// Discovers executable and (optionally) shared-library targets built in `build`.
+/// When `targets` is non-empty, selects only those targets by CMake name and returns an exit-2
+/// config error if any requested target is missing.
+pub fn binary_targets(
+    build: &Path,
+    targets: &[String],
+    include_shared_libs: bool,
+) -> Result<Vec<BinaryTarget>> {
+    let reply = build.join(".cmake/api/v1/reply");
+    let all = read_binary_reply(&reply, build)?;
+    if targets.is_empty() {
+        let mut found: Vec<_> = all
+            .into_iter()
+            .filter(|t| {
+                (t.kind == TargetKind::Executable || include_shared_libs) && t.artifact.is_file()
+            })
+            .collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        return Ok(found);
+    }
+    targets
+        .iter()
+        .map(|name| {
+            all.iter()
+                .find(|t| &t.name == name)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::Config(format!(
+                        "size.targets: the project has no executable or shared-library target named '{name}'"
+                    ))
+                })
+        })
+        .collect()
+}
+
+fn read_binary_reply(reply: &Path, build: &Path) -> Result<Vec<BinaryTarget>> {
+    let Ok(entries) = fs::read_dir(reply) else {
+        return Ok(Vec::new());
+    };
+    let Some(index) = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("index-") && n.ends_with(".json"))
+        .max()
+    else {
+        return Ok(Vec::new());
+    };
+    let read = |name: &str| -> Result<Value> {
+        let path = reply.join(name);
+        let text = fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        serde_json::from_str(&text).map_err(|e| {
+            Error::Environment(format!(
+                "unreadable CMake File API reply {}: {e}",
+                path.display()
+            ))
+        })
+    };
+    let index = read(&index)?;
+    let Some(codemodel) = index["reply"]["codemodel-v2"]["jsonFile"].as_str() else {
+        return Ok(Vec::new());
+    };
+    let codemodel = read(codemodel)?;
+    let mut found = Vec::new();
+    let refs = codemodel["configurations"][0]["targets"].as_array();
+    for file in refs
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["jsonFile"].as_str())
+    {
+        let target = read(file)?;
+        let kind = match target["type"].as_str() {
+            Some("EXECUTABLE") => TargetKind::Executable,
+            Some("SHARED_LIBRARY") => TargetKind::SharedLibrary,
+            _ => continue,
+        };
+        let artifact = target["artifacts"][0]["path"].as_str();
+        let (Some(name), Some(artifact)) = (target["name"].as_str(), artifact) else {
+            continue;
+        };
+        found.push(BinaryTarget {
+            name: name.to_owned(),
+            kind,
+            artifact: build.join(artifact),
+        });
+    }
+    Ok(found)
+}
+
 /// The executables to run: those named in `targets`, or, when it is empty, every executable that
 /// links Google Benchmark. No reply (CMake did not run the query) means no executables.
 pub fn executables(build: &Path, targets: &[String]) -> Result<Vec<PathBuf>> {

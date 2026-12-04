@@ -5,6 +5,7 @@ pub mod check;
 pub mod doctor;
 pub mod dynamic;
 pub mod init;
+pub mod size;
 pub mod r#static;
 
 use std::collections::BTreeMap;
@@ -76,6 +77,8 @@ pub(crate) fn write_findings_report_with_env(
         benchmarks: None,
         comparison: None,
         matrix: None,
+        sizes: None,
+        size_comparison: None,
     };
     report.write(out, report::step_summary().as_deref())
 }

@@ -21,6 +21,7 @@ pub struct Config {
     pub static_: StaticConfig,
     pub dynamic: DynamicConfig,
     pub bench: BenchConfig,
+    pub size: SizeConfig,
     pub remotes: BTreeMap<String, RemoteConfig>,
 }
 
@@ -193,6 +194,38 @@ impl Default for BenchConfig {
             alpha: 0.05,
             threshold_pct: 5.0,
             cpu: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SizeConfig {
+    /// Specific CMake targets (executables or shared libraries) to measure.
+    /// Empty means all executables (and shared libraries when `include_shared_libs` is true).
+    pub targets: Vec<String>,
+    /// Maximum allowed growth percentage in `--base` comparison before failing the gate.
+    #[serde(deserialize_with = "non_negative")]
+    pub max_delta_pct: f64,
+    /// Optional maximum allowed growth in bytes in `--base` comparison before failing the gate.
+    pub max_delta_bytes: Option<u64>,
+    /// Optional absolute maximum loadable size in bytes (gates even without `--base`).
+    pub max_bytes: Option<u64>,
+    /// Number of top symbols (or top symbol deltas in `--base` mode) to include in reports.
+    pub top_symbols: usize,
+    /// Include shared libraries when auto-discovering targets.
+    pub include_shared_libs: bool,
+}
+
+impl Default for SizeConfig {
+    fn default() -> Self {
+        Self {
+            targets: Vec::new(),
+            max_delta_pct: 5.0,
+            max_delta_bytes: None,
+            max_bytes: None,
+            top_symbols: 15,
+            include_shared_libs: true,
         }
     }
 }

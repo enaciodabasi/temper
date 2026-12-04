@@ -27,6 +27,9 @@ const TOOLS: &[(&str, &str)] = &[
     ("llvm-cov", "@llvm-cov.txt"),
     ("git", "git version 2.43.0\n"),
     ("taskset", "@taskset.txt"),
+    ("size", "GNU size (GNU Binutils) 2.42\n"),
+    ("nm", "GNU nm (GNU Binutils) 2.42\n"),
+    ("strip", "GNU strip (GNU Binutils) 2.42\n"),
 ];
 
 struct Env {

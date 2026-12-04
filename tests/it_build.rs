@@ -84,7 +84,7 @@ fn ac1_r10_each_profile_builds_in_its_own_dir() {
             Profile::Coverage => {
                 cache.contains("--coverage") || cache.contains("-fcoverage-mapping")
             }
-            Profile::Bench => cache.contains("CMAKE_BUILD_TYPE:STRING=Release"),
+            Profile::Bench | Profile::Size => cache.contains("CMAKE_BUILD_TYPE:STRING=Release"),
         };
         assert!(ok, "{}: expected profile flags in cache", profile.name());
         let log = out

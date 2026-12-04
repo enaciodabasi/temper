@@ -22,6 +22,7 @@ pub mod project;
 pub mod remote;
 pub mod report;
 pub mod sarif;
+pub mod size;
 pub mod toolchain;
 
 pub use error::{Error, Result, Verdict};
@@ -103,6 +104,21 @@ pub enum Command {
         /// Run on one or more targets (comma-separated [remotes.<NAME>] entries and/or `local`).
         #[arg(long, value_delimiter = ',', value_name = "NAME")]
         remote: Vec<String>,
+    },
+    /// Measure binary sizes and optionally gate regressions against a base revision.
+    Size {
+        /// Base git revision to compare against.
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Head git revision to compare (requires --base; defaults to working tree).
+        #[arg(long, value_name = "REF")]
+        head: Option<String>,
+        /// Specific CMake target(s) to measure (overrides [size].targets).
+        #[arg(long, value_delimiter = ',', value_name = "TARGET")]
+        targets: Vec<String>,
+        /// Cross-compile using a named [remotes.<NAME>] toolchain configuration.
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
     },
     /// Run static analysis, dynamic checks, and optionally benchmarks in one command.
     Check {
@@ -247,6 +263,32 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 jobs,
             };
             cmd::bench::run(&project, &config, &probes, &out, &runner, &opts)
+        }
+        Command::Size {
+            base,
+            head,
+            targets,
+            remote,
+        } => {
+            if base.is_none() && head.is_some() {
+                return Err(Error::Usage("--head requires --base".into()));
+            }
+            let remote_ref = match remote.as_deref() {
+                Some(name) => Some((name, config.remote(name)?)),
+                None => None,
+            };
+            let targets = pick(targets, &config.size.targets);
+            let mut needs = toolchain::size_needs(base.is_some());
+            needs.extend(toolchain::launcher_need(&config.project));
+            let probes = toolchain::require(&runner, &project.root, "size", &needs)?;
+            let opts = cmd::size::Options {
+                base: base.as_deref(),
+                head: head.as_deref(),
+                targets,
+                remote: remote_ref,
+                jobs,
+            };
+            cmd::size::run(&project, &config, &probes, &out, &runner, &opts)
         }
         Command::Check {
             tools,

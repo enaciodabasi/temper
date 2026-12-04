@@ -27,6 +27,7 @@ pub enum Profile {
     Valgrind,
     Coverage,
     Bench,
+    Size,
 }
 
 impl Profile {
@@ -47,12 +48,13 @@ impl Profile {
             Profile::Valgrind => "valgrind",
             Profile::Coverage => "coverage",
             Profile::Bench => "bench",
+            Profile::Size => "size",
         }
     }
 
     fn build_type(self) -> &'static str {
         match self {
-            Profile::Bench => "Release",
+            Profile::Bench | Profile::Size => "Release",
             _ => "Debug",
         }
     }
@@ -83,6 +85,7 @@ impl Profile {
                 "-g",
             ],
             Profile::Bench => &["-g"],
+            Profile::Size => &[],
         }
     }
 
@@ -92,7 +95,7 @@ impl Profile {
             Profile::Tsan => &["-fsanitize=thread"],
             Profile::Msan => &["-fsanitize=memory"],
             Profile::Coverage => &["-fprofile-instr-generate"],
-            Profile::Static | Profile::Valgrind | Profile::Bench => &[],
+            Profile::Static | Profile::Valgrind | Profile::Bench | Profile::Size => &[],
         }
     }
 

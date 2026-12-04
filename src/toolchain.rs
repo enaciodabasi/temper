@@ -64,11 +64,18 @@ pub enum Tool {
     Ccache,
     Sccache,
     Valgrind,
+    LlvmSize,
+    Size,
+    LlvmNm,
+    Nm,
+    LlvmStrip,
+    Strip,
+    Bloaty,
 }
 
 /// Each tool with its program name and what to install to get it, in report order.
 #[rustfmt::skip]
-const TOOLS: [(Tool, &str, &str); 19] = [
+const TOOLS: [(Tool, &str, &str); 26] = [
     (Tool::Cmake, "cmake", "CMake >= 3.20"),
     (Tool::Ctest, "ctest", "CMake >= 3.20"),
     (Tool::Ninja, "ninja", "Ninja"),
@@ -88,6 +95,13 @@ const TOOLS: [(Tool, &str, &str); 19] = [
     (Tool::Ccache, "ccache", "ccache"),
     (Tool::Sccache, "sccache", "sccache"),
     (Tool::Valgrind, "valgrind", "valgrind"),
+    (Tool::LlvmSize, "llvm-size", "LLVM >= 17"),
+    (Tool::Size, "size", "binutils"),
+    (Tool::LlvmNm, "llvm-nm", "LLVM >= 17"),
+    (Tool::Nm, "nm", "binutils"),
+    (Tool::LlvmStrip, "llvm-strip", "LLVM >= 17"),
+    (Tool::Strip, "strip", "binutils"),
+    (Tool::Bloaty, "bloaty", "bloaty"),
 ];
 
 impl Tool {
@@ -156,6 +170,7 @@ impl fmt::Display for Need {
 }
 
 const SANITIZER_COMPILERS: &[Tool] = &[Tool::ClangXx, Tool::Gxx];
+const SIZE_TOOLS: &[Tool] = &[Tool::LlvmSize, Tool::Size];
 const COVERAGE_SETS: &[&[Tool]] = &[
     &[Tool::ClangXx, Tool::LlvmProfdata, Tool::LlvmCov],
     &[Tool::Gxx, Tool::Gcov],
@@ -196,6 +211,32 @@ pub fn dynamic_needs(profiles: &[DynamicProfile]) -> Vec<Need> {
 
 pub fn bench_needs() -> Vec<Need> {
     vec![Need::One(Tool::Cmake), Need::One(Tool::Git)]
+}
+
+pub fn size_needs(compare: bool) -> Vec<Need> {
+    let mut needs = vec![Need::One(Tool::Cmake), Need::AnyOf(SIZE_TOOLS)];
+    if compare {
+        needs.push(Need::One(Tool::Git));
+    }
+    needs
+}
+
+pub fn size_tool(probes: &Probes) -> Option<Tool> {
+    [Tool::LlvmSize, Tool::Size]
+        .into_iter()
+        .find(|&t| probes.found(t))
+}
+
+pub fn nm_tool(probes: &Probes) -> Option<Tool> {
+    [Tool::LlvmNm, Tool::Nm]
+        .into_iter()
+        .find(|&t| probes.found(t))
+}
+
+pub fn strip_tool(probes: &Probes) -> Option<Tool> {
+    [Tool::LlvmStrip, Tool::Strip]
+        .into_iter()
+        .find(|&t| probes.found(t))
 }
 
 /// Whether a probed program could be started, and the version it reported.

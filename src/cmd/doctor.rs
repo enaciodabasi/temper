@@ -51,6 +51,11 @@ pub fn run(
                 | Tool::ClangFormat
                 | Tool::Iwyu
                 | Tool::Valgrind
+                | Tool::LlvmNm
+                | Tool::Nm
+                | Tool::LlvmStrip
+                | Tool::Strip
+                | Tool::Bloaty
         ) {
             " (optional)"
         } else {
@@ -74,6 +79,7 @@ pub fn run(
             with_launcher(toolchain::dynamic_needs(&config.dynamic.profiles)),
         ),
         ("bench", with_launcher(toolchain::bench_needs())),
+        ("size", with_launcher(toolchain::size_needs(false))),
     ];
     // Each unmet need, with every subcommand that has it, in first-seen order.
     let mut unmet: Vec<(Need, Vec<&str>)> = Vec::new();

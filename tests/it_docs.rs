@@ -75,11 +75,13 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "static",
         "dynamic",
         "bench",
+        "size",
         "check",
         "[project]",
         "[static]",
         "[dynamic]",
         "[bench]",
+        "[size]",
         "source_dir",
         "preset",
         "toolchain_file",
@@ -114,6 +116,11 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "alpha",
         "threshold_pct",
         "cpu",
+        "max_delta_pct",
+        "max_delta_bytes",
+        "max_bytes",
+        "top_symbols",
+        "include_shared_libs",
         "130",
     ] {
         assert!(
@@ -133,7 +140,9 @@ fn ac1_r37_readme_cli_examples_match_help() {
     assert!(!cmds.is_empty(), "README.md has no `temper ...` examples");
 
     let top_help = help_output(&["--help"]);
-    let subcommands = ["init", "doctor", "static", "dynamic", "bench", "check"];
+    let subcommands = [
+        "init", "doctor", "static", "dynamic", "bench", "size", "check",
+    ];
     let mut sub_help = BTreeMap::new();
     for sub in subcommands {
         sub_help.insert(sub, help_output(&[sub, "--help"]));
@@ -170,6 +179,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
                             | "--base"
                             | "--head"
                             | "--filter"
+                            | "--targets"
                             | "--remote"
                     )
                 {

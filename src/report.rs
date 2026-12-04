@@ -15,6 +15,7 @@ use crate::dynamic::coverage::Coverage;
 use crate::error::{Error, Result, Verdict};
 use crate::findings::{Finding, State, ToolError, level_str};
 use crate::sarif::ToolInfo;
+use crate::size::{TargetDelta, TargetSize};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -36,6 +37,10 @@ pub struct Report<'a> {
     pub comparison: Option<&'a [BenchVerdict]>,
     /// Multi-target summary, from `temper bench --remote a,b`.
     pub matrix: Option<&'a [MatrixEntry]>,
+    /// Binary size measurements, from `temper size`.
+    pub sizes: Option<&'a [TargetSize]>,
+    /// Per-target size deltas, from `temper size --base`.
+    pub size_comparison: Option<&'a [TargetDelta]>,
 }
 
 /// One target's outcome in a multi-target `temper bench --remote a,b` matrix run.
@@ -172,6 +177,12 @@ impl Report<'_> {
         }
         if let Some(matrix) = self.matrix {
             json["matrix"] = matrix.iter().map(MatrixEntry::json).collect();
+        }
+        if let Some(sizes) = self.sizes {
+            json["sizes"] = sizes.iter().map(TargetSize::json).collect();
+        }
+        if let Some(size_comparison) = self.size_comparison {
+            json["size_comparison"] = size_comparison.iter().map(TargetDelta::json).collect();
         }
         json
     }
@@ -338,6 +349,108 @@ impl Report<'_> {
                 table(&mut md, &header_refs, rows);
             }
         }
+        if let Some(sizes) = self.sizes {
+            md.push_str("\n## Binary sizes\n\n");
+            let rows = sizes.iter().map(|t| {
+                vec![
+                    t.target.clone(),
+                    t.kind.clone(),
+                    fmt_bytes(t.sections.text),
+                    fmt_bytes(t.sections.rodata),
+                    fmt_bytes(t.sections.data),
+                    fmt_bytes(t.sections.bss),
+                    fmt_bytes(t.sections.total),
+                    t.stripped_bytes.map_or_else(|| "-".into(), fmt_bytes),
+                    fmt_bytes(t.file_bytes),
+                ]
+            });
+            table(
+                &mut md,
+                &[
+                    "Target", "Kind", ".text", ".rodata", ".data", ".bss", "Total", "Stripped",
+                    "File",
+                ],
+                rows,
+            );
+            if self.size_comparison.is_none() {
+                for t in sizes {
+                    if t.top_symbols.is_empty() {
+                        continue;
+                    }
+                    md.push_str(&format!("\n### Top symbols: {}\n\n", t.target));
+                    let sym_rows = t.top_symbols.iter().map(|s| {
+                        let tag = if s.is_template { "template" } else { "" };
+                        vec![
+                            s.name.clone(),
+                            s.kind.to_string(),
+                            fmt_bytes(s.bytes),
+                            tag.to_owned(),
+                        ]
+                    });
+                    table(&mut md, &["Symbol", "Type", "Size", "Tag"], sym_rows);
+                }
+            }
+        }
+        if let Some(deltas) = self.size_comparison {
+            md.push_str("\n## Size comparison\n\n");
+            let fmt_opt = |v: Option<u64>| v.map_or_else(|| "-".into(), fmt_bytes);
+            let fmt_d = |v: Option<i64>| v.map_or_else(|| "-".into(), fmt_delta_bytes);
+            let rows = deltas.iter().map(|d| {
+                vec![
+                    d.target.clone(),
+                    fmt_opt(d.base_total),
+                    fmt_opt(d.head_total),
+                    fmt_d(d.delta_total),
+                    d.delta_pct
+                        .map_or_else(|| "-".into(), |p| format!("{p:+.2}%")),
+                    fmt_d(d.delta_text),
+                    fmt_d(d.delta_rodata),
+                    fmt_d(d.delta_data),
+                    fmt_d(d.delta_bss),
+                    fmt_d(d.delta_stripped),
+                    d.class.as_str().to_owned(),
+                ]
+            });
+            table(
+                &mut md,
+                &[
+                    "Target",
+                    "Base",
+                    "Head",
+                    "Delta",
+                    "Delta %",
+                    "Δ.text",
+                    "Δ.rodata",
+                    "Δ.data",
+                    "Δ.bss",
+                    "ΔStripped",
+                    "Class",
+                ],
+                rows,
+            );
+            for d in deltas {
+                if d.top_symbol_deltas.is_empty() {
+                    continue;
+                }
+                md.push_str(&format!("\n### Top symbol deltas: {}\n\n", d.target));
+                let sym_rows = d.top_symbol_deltas.iter().map(|s| {
+                    let tag = if s.is_template { "template" } else { "" };
+                    vec![
+                        s.name.clone(),
+                        s.kind.to_string(),
+                        fmt_bytes(s.base_bytes),
+                        fmt_bytes(s.head_bytes),
+                        fmt_delta_bytes(s.delta_bytes),
+                        tag.to_owned(),
+                    ]
+                });
+                table(
+                    &mut md,
+                    &["Symbol", "Type", "Base", "Head", "Delta", "Tag"],
+                    sym_rows,
+                );
+            }
+        }
         if !self.findings.is_empty() {
             md.push_str("\n## Findings\n\n");
             let rows = self.sorted().into_iter().map(|f| {
@@ -404,6 +517,31 @@ pub fn base_environment() -> BTreeMap<String, String> {
         ("arch".to_owned(), std::env::consts::ARCH.to_owned()),
         ("temper".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
     ])
+}
+
+fn fmt_bytes(b: u64) -> String {
+    if b >= 1024 * 1024 {
+        format!("{:.2} MiB ({b} B)", b as f64 / (1024.0 * 1024.0))
+    } else if b >= 1024 {
+        format!("{:.1} KiB ({b} B)", b as f64 / 1024.0)
+    } else {
+        format!("{b} B")
+    }
+}
+
+fn fmt_delta_bytes(d: i64) -> String {
+    if d == 0 {
+        return "0 B".to_owned();
+    }
+    let sign = if d > 0 { "+" } else { "-" };
+    let abs = d.unsigned_abs();
+    if abs >= 1024 * 1024 {
+        format!("{sign}{:.2} MiB ({d:+} B)", abs as f64 / (1024.0 * 1024.0))
+    } else if abs >= 1024 {
+        format!("{sign}{:.1} KiB ({d:+} B)", abs as f64 / 1024.0)
+    } else {
+        format!("{d:+} B")
+    }
 }
 
 /// Appends a Markdown table; cell text is escaped so it cannot break the row.
@@ -533,6 +671,8 @@ mod tests {
             benchmarks: None,
             comparison: None,
             matrix: None,
+            sizes: None,
+            size_comparison: None,
         };
         let summary = dir.path().join("summary.md");
         fs::write(&summary, "previous step\n").unwrap();
@@ -614,6 +754,8 @@ mod tests {
             benchmarks: None,
             comparison: None,
             matrix: Some(&matrix),
+            sizes: None,
+            size_comparison: None,
         };
         let json = report.json();
         assert_eq!(json["matrix"].as_array().unwrap().len(), 2);
