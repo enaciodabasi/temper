@@ -30,6 +30,17 @@ in one CLI binary (GPL-3.0-only).
 
 ## Installation
 
+### Prebuilt Linux binaries (GitHub Releases)
+
+Static musl tarballs (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`) plus
+`SHA256SUMS.txt` are published on GitHub Releases for every `v*` tag:
+
+```sh
+curl -fsSLO "https://github.com/<owner>/temper/releases/download/v0.3.0/temper-v0.3.0-x86_64-unknown-linux-musl.tar.gz"
+tar -xzf temper-v0.3.0-x86_64-unknown-linux-musl.tar.gz
+install -m 0755 temper-v0.3.0-x86_64-unknown-linux-musl/temper ~/.local/bin/temper
+```
+
 ### From source (Rust 1.85+)
 
 ```sh

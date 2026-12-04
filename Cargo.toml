@@ -26,3 +26,7 @@ toml = "0.9"
 insta = "1"
 jsonschema = { version = "0.64", default-features = false }
 tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
