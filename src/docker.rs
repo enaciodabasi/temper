@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
 
+use crate::annotations::AnnotationsMode;
 use crate::config::{DynamicProfile, Level, StaticTool};
 use crate::error::{Error, Result, Verdict};
 use crate::exec::{Cmd, Runner};
@@ -230,6 +231,9 @@ fn build_cmd(plan: &Plan, cli: &Cli) -> Cmd {
             .arg("-e")
             .arg(format!("GITHUB_STEP_SUMMARY={CONTAINER_STEP_SUMMARY}"));
     }
+    if let Ok(ga) = std::env::var("GITHUB_ACTIONS") {
+        cmd = cmd.arg("-e").arg(format!("GITHUB_ACTIONS={ga}"));
+    }
 
     let work_mode = if plan.rw_work { "" } else { ":ro" };
     cmd = cmd
@@ -277,6 +281,10 @@ fn inner_args(cli: &Cli, container_config: Option<&str>) -> Vec<String> {
     if let Some(cfg) = container_config {
         args.push("--config".to_owned());
         args.push(cfg.to_owned());
+    }
+    if cli.annotations != AnnotationsMode::Auto {
+        args.push("--annotations".to_owned());
+        args.push(cli.annotations.as_str().to_owned());
     }
     for _ in 0..cli.verbose {
         args.push("-v".to_owned());
@@ -513,6 +521,7 @@ mod tests {
             verbose: 0,
             docker: true,
             docker_image: None,
+            annotations: AnnotationsMode::Auto,
             command,
         }
     }

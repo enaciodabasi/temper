@@ -825,6 +825,7 @@ impl Report<'_> {
                 .and_then(|mut f| write!(f, "\n{md}"))
                 .map_err(|e| Error::io(path, e))?;
         }
+        crate::annotations::emit(self);
         Ok(())
     }
 }

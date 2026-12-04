@@ -150,6 +150,7 @@ fn ac1_r37_readme_documents_cli_config_and_exit_codes() {
         "fail_fast",
         "--docker",
         "--docker-image",
+        "--annotations",
         "130",
     ] {
         assert!(
@@ -211,6 +212,7 @@ fn ac1_r37_readme_cli_examples_match_help() {
                             | "--jobs"
                             | "--config"
                             | "--docker-image"
+                            | "--annotations"
                             | "--tools"
                             | "--fail-on"
                             | "--changed-since"

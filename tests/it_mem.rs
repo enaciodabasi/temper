@@ -150,12 +150,21 @@ fn head_only_max_peak_bytes_gate_and_filter() {
     fs::write(root.join("temper.toml"), "[mem]\nmax_peak_bytes = 100000\n").unwrap();
 
     let summary = root.join("summary.md");
-    let out = temper(root, &["mem", "--filter", "alloc_big"], &summary);
+    let out = temper(
+        root,
+        &["--annotations", "github", "mem", "--filter", "alloc_big"],
+        &summary,
+    );
     assert_eq!(
         out.status.code(),
         Some(1),
         "{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("::error title=temper mem::alloc_big: peak heap"),
+        "{stdout}"
     );
     let report: Value = serde_json::from_str(
         &fs::read_to_string(root.join(".temper/out/mem/report.json")).unwrap(),

@@ -814,3 +814,84 @@ fn compiler_warnings_works_with_clang() {
         "{rep:#}"
     );
 }
+
+#[test]
+fn github_annotations_emit_only_new_findings_and_respect_mode() {
+    if !have_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.20)\n\
+         project(ann_demo LANGUAGES CXX)\n\
+         add_executable(ann_demo warn.cpp)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("warn.cpp"),
+        "int main() { int unused_x = 1; return 0; }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        "[static]\n\
+         tools = [\"compiler-warnings\"]\n\
+         compiler_warning_flags = [\"-Wall\"]\n",
+    )
+    .unwrap();
+
+    // Explicit --annotations github emits inline ::warning on stdout.
+    let out1 = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(["--annotations", "github", "static"])
+        .output()
+        .unwrap();
+    assert_eq!(out1.status.code(), Some(1));
+    let stdout1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        stdout1.contains("::warning file=warn.cpp,line=1,")
+            && stdout1.contains("title=compiler-warnings (-Wunused-variable)::"),
+        "{stdout1}"
+    );
+
+    // --annotations none suppresses even when GITHUB_ACTIONS=true.
+    let out2 = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(["--annotations", "none", "static"])
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .unwrap();
+    assert_eq!(out2.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&out2.stdout).contains("::warning"));
+
+    // Auto mode detects GITHUB_ACTIONS=true.
+    let out3 = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(["static"])
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .unwrap();
+    assert_eq!(out3.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out3.stdout).contains("::warning file=warn.cpp,line=1,"));
+
+    // Baselined findings are never annotated.
+    let upd = temper(
+        root,
+        &["static", "--update-baseline"],
+        &root.join("summary.md"),
+    );
+    assert_eq!(upd.status.code(), Some(0));
+    let out4 = Command::new(env!("CARGO_BIN_EXE_temper"))
+        .arg("-C")
+        .arg(root)
+        .args(["--annotations", "github", "static"])
+        .output()
+        .unwrap();
+    assert_eq!(out4.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&out4.stdout).contains("::warning"));
+}

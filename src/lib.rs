@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 
 pub mod abi;
 pub mod analyzers;
+pub mod annotations;
 pub mod baseline;
 pub mod bench;
 pub mod build;
@@ -31,6 +32,7 @@ pub mod toolchain;
 
 pub use error::{Error, Result, Verdict};
 
+use annotations::AnnotationsMode;
 use config::{CheckStage, DynamicProfile, Level, StaticTool};
 use exec::ProcessRunner;
 use project::Project;
@@ -59,6 +61,9 @@ pub struct Cli {
     /// Docker image to use (implies --docker) [env: TEMPER_IMAGE, default: temper].
     #[arg(long, global = true, value_name = "IMAGE")]
     pub docker_image: Option<String>,
+    /// GitHub Actions inline PR annotations (auto: when GITHUB_ACTIONS=true, github, none).
+    #[arg(long, global = true, value_enum, default_value_t = AnnotationsMode::Auto)]
+    pub annotations: AnnotationsMode,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -256,6 +261,8 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
 
     let config = config::load(&cli.root, config_file.as_deref())?;
     let project = Project::find(&cli.root, &config.project)?;
+    annotations::set_mode(cli.annotations);
+    annotations::set_path_prefix(&project.root, &project.source_dir);
     output::prepare(&out)?;
     let runner = ProcessRunner::new(&out);
     let jobs = cli

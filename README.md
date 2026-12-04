@@ -96,6 +96,7 @@ Global flags (accepted before or after the subcommand):
 - `-v` / `--verbose` — increase verbosity
 - `--docker` — run inside the pinned `temper` Docker image with bind mounts, `seccomp=unconfined`, and host UID/GID mapping
 - `--docker-image IMAGE` — Docker image to use (implies `--docker`; overrides `TEMPER_IMAGE`, default: `temper`)
+- `--annotations MODE` — GitHub Actions inline PR annotations (`auto` emits when `GITHUB_ACTIONS=true`, `github` always emits, `none` disables; default: `auto`). Emits `::error`/`::warning`/`::notice` for `new` findings (skipping baselined findings) and file-less `::error` commands for non-finding gate failures.
 
 ### `temper init`
 
