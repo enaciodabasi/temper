@@ -153,6 +153,8 @@ pub struct DynamicConfig {
     pub profiles: Vec<DynamicProfile>,
     pub exclude: Vec<String>,
     pub ctest_args: Vec<String>,
+    /// Per-target non-CTest configuration (`[[dynamic.target]]`). Replaces CTest when set.
+    pub target: Vec<DynamicTargetConfig>,
     pub test_timeout_s: NonZeroU32,
     #[serde(deserialize_with = "percentage")]
     pub min_line_coverage: Option<f64>,
@@ -171,6 +173,7 @@ impl Default for DynamicConfig {
             profiles: vec![DynamicProfile::AsanUbsan, DynamicProfile::Tsan],
             exclude: Vec::new(),
             ctest_args: Vec::new(),
+            target: Vec::new(),
             test_timeout_s: NonZeroU32::new(300).expect("nonzero"),
             min_line_coverage: None,
             min_diff_line_coverage: None,
@@ -180,6 +183,48 @@ impl Default for DynamicConfig {
             valgrind_suppressions: None,
             valgrind_args: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TestRunner {
+    #[default]
+    Gtest,
+    Catch2,
+}
+
+impl TestRunner {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gtest => "gtest",
+            Self::Catch2 => "catch2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DynamicTargetConfig {
+    /// Display/log name, and default CMake executable target name when `target` is omitted.
+    pub name: String,
+    /// Optional CMake executable target name override.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Test framework runner (`gtest` or `catch2`).
+    #[serde(default)]
+    pub runner: TestRunner,
+    /// Extra arguments passed to the test executable.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables passed to the test executable.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+impl DynamicTargetConfig {
+    pub fn cmake_target_name(&self) -> &str {
+        self.target.as_deref().unwrap_or(self.name.as_str())
     }
 }
 
@@ -530,8 +575,50 @@ pub fn load(root: &Path, explicit: Option<&Path>) -> Result<Config> {
             )));
         }
     }
+    validate_dynamic(&path, &cfg.dynamic)?;
     validate_bench(&path, &cfg.bench)?;
     Ok(cfg)
+}
+
+fn validate_dynamic(path: &Path, dynamic: &DynamicConfig) -> Result<()> {
+    if !dynamic.target.is_empty() && !dynamic.ctest_args.is_empty() {
+        return Err(Error::Config(format!(
+            "{}: cannot set both dynamic.ctest_args and [[dynamic.target]]",
+            path.display()
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in &dynamic.target {
+        if entry.name.trim().is_empty()
+            || entry.name.contains('/')
+            || entry.name.contains('\\')
+            || entry.name == "."
+            || entry.name == ".."
+        {
+            return Err(Error::Config(format!(
+                "{}: invalid [[dynamic.target]] name '{}': must be non-empty without path separators",
+                path.display(),
+                entry.name
+            )));
+        }
+        if !seen.insert(entry.name.as_str()) {
+            return Err(Error::Config(format!(
+                "{}: duplicate [[dynamic.target]] name '{}'",
+                path.display(),
+                entry.name
+            )));
+        }
+        if let Some(target) = &entry.target {
+            if target.trim().is_empty() {
+                return Err(Error::Config(format!(
+                    "{}: [[dynamic.target]] '{}' has an empty 'target' name",
+                    path.display(),
+                    entry.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_bench(path: &Path, bench: &BenchConfig) -> Result<()> {
@@ -871,5 +958,52 @@ repeat = "external"
         )
         .unwrap();
         assert!(load(dir.path(), None).unwrap().bench.skip_build);
+    }
+
+    #[test]
+    fn dynamic_target_config_parses_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(FILE_NAME),
+            r#"
+[[dynamic.target]]
+name = "unit_gtest"
+runner = "gtest"
+args = ["--gtest_filter=Math.*"]
+env = { FOO = "bar" }
+
+[[dynamic.target]]
+name = "unit_catch2"
+target = "catch2_exe"
+runner = "catch2"
+"#,
+        )
+        .unwrap();
+        let cfg = load(dir.path(), None).unwrap();
+        assert_eq!(cfg.dynamic.target.len(), 2);
+        assert_eq!(cfg.dynamic.target[0].runner, TestRunner::Gtest);
+        assert_eq!(cfg.dynamic.target[0].cmake_target_name(), "unit_gtest");
+        assert_eq!(cfg.dynamic.target[1].runner, TestRunner::Catch2);
+        assert_eq!(cfg.dynamic.target[1].cmake_target_name(), "catch2_exe");
+
+        // Mixing ctest_args and [[dynamic.target]] fails.
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[dynamic]\nctest_args = [\"-R\", \"foo\"]\n[[dynamic.target]]\nname = \"t\"\n",
+        )
+        .unwrap();
+        let err = load(dir.path(), None).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("cannot set both"), "{err}");
+
+        // Duplicate names fail.
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[[dynamic.target]]\nname = \"dup\"\n[[dynamic.target]]\nname = \"dup\"\n",
+        )
+        .unwrap();
+        let err = load(dir.path(), None).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("duplicate"), "{err}");
     }
 }

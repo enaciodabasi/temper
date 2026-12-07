@@ -235,9 +235,20 @@ fn build_and_measure(
         out: side_out,
         jobs,
     };
+    if !config.dynamic.target.is_empty() {
+        crate::bench::discover::write_query(&side_out.join("build").join(Profile::Mem.name()))?;
+    }
     let build_dir = build::prepare(&build_ctx, Profile::Mem)?;
     let log_dir = side_out.join("logs").join(Profile::Mem.name());
-    mem::run_tests(runner, &build_dir, &log_dir, &config.mem, filter, top_sites)
+    mem::run_tests(
+        runner,
+        &build_dir,
+        &log_dir,
+        &config.mem,
+        &config.dynamic.target,
+        filter,
+        top_sites,
+    )
 }
 
 fn collect_tool_infos(probes: &Probes) -> Vec<ToolInfo> {

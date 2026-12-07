@@ -46,23 +46,28 @@ pub fn run_profile(
     valgrind_supp: Option<&Path>,
 ) -> Result<Option<RemoteRunOutcome>> {
     let profile_name = crate::dynamic::build_profile(profile).name();
-    let show = Cmd::new("ctest", log_dir).args([
-        "--test-dir".into(),
-        build.to_string_lossy().into_owned(),
-        "--show-only=json-v1".into(),
-    ]);
-    let show_out = runner.run(&show)?;
-    let stdout = String::from_utf8_lossy(&show_out.stdout);
-    let Some(tests) = valgrind::parse_ctest_json(&stdout, build) else {
-        // Fake ctest in it_doctor produces no JSON.
-        return Ok(None);
+    let tests = if !cfg.target.is_empty() {
+        crate::dynamic::targets::resolve_test_cases(build, &cfg.target)?
+    } else {
+        let show = Cmd::new("ctest", log_dir).args([
+            "--test-dir".into(),
+            build.to_string_lossy().into_owned(),
+            "--show-only=json-v1".into(),
+        ]);
+        let show_out = runner.run(&show)?;
+        let stdout = String::from_utf8_lossy(&show_out.stdout);
+        let Some(tests) = valgrind::parse_ctest_json(&stdout, build) else {
+            // Fake ctest in it_doctor produces no JSON.
+            return Ok(None);
+        };
+        if tests.is_empty() {
+            return Err(Error::Environment(format!(
+                "CTest found no tests in {} for the {profile_name} profile; temper dynamic needs tests added with add_test()",
+                build.display()
+            )));
+        }
+        tests
     };
-    if tests.is_empty() {
-        return Err(Error::Environment(format!(
-            "CTest found no tests in {} for the {profile_name} profile; temper dynamic needs tests added with add_test()",
-            build.display()
-        )));
-    }
 
     // Collect local executables to stage and map test name -> local executable path.
     let mut executables = BTreeMap::new();

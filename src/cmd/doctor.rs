@@ -77,7 +77,10 @@ pub fn run(
         ),
         (
             "dynamic",
-            with_launcher(toolchain::dynamic_needs(&config.dynamic.profiles)),
+            with_launcher(toolchain::dynamic_needs(
+                &config.dynamic.profiles,
+                !config.dynamic.target.is_empty(),
+            )),
         ),
         (
             "bench",
@@ -109,7 +112,10 @@ pub fn run(
             }
         }
     }
-    let mem_missing = probes.unmet(&toolchain::mem_needs(false));
+    let mem_missing = probes.unmet(&toolchain::mem_needs(
+        false,
+        !config.dynamic.target.is_empty(),
+    ));
     let mem_state = if mem_missing.is_empty() {
         "ok".to_owned()
     } else {

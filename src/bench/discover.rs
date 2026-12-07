@@ -178,14 +178,25 @@ fn read_binary_reply(reply: &Path, build: &Path) -> Result<Vec<BinaryTarget>> {
 /// The executables to run: those named in `targets`, or, when it is empty, every executable that
 /// links Google Benchmark. No reply (CMake did not run the query) means no executables.
 pub fn executables(build: &Path, targets: &[String]) -> Result<Vec<PathBuf>> {
-    let found = read_reply(&build.join(".cmake/api/v1/reply"), build)?;
     if targets.is_empty() {
+        let found = read_reply(&build.join(".cmake/api/v1/reply"), build)?;
         return Ok(found
             .into_iter()
             .filter(|t| t.links_benchmark)
             .map(|t| t.artifact)
             .collect());
     }
+    resolve_executables(build, targets, "bench.targets")
+}
+
+/// Resolves explicit CMake executable target names from the File API reply, labeling any missing
+/// target with `config_key` (e.g. `"bench.targets"` or `"[[dynamic.target]]"`).
+pub fn resolve_executables(
+    build: &Path,
+    targets: &[String],
+    config_key: &str,
+) -> Result<Vec<PathBuf>> {
+    let found = read_reply(&build.join(".cmake/api/v1/reply"), build)?;
     targets
         .iter()
         .map(|name| {
@@ -195,7 +206,7 @@ pub fn executables(build: &Path, targets: &[String]) -> Result<Vec<PathBuf>> {
                 .map(|t| t.artifact.clone())
                 .ok_or_else(|| {
                     Error::Config(format!(
-                        "bench.targets: the project has no executable target named '{name}'"
+                        "{config_key}: the project has no executable target named '{name}'"
                     ))
                 })
         })

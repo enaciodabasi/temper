@@ -107,22 +107,28 @@ pub fn run(
     suppression: Option<&Path>,
 ) -> Result<Output> {
     clear_xml_logs(log_dir)?;
-    let mut show = Cmd::new("ctest", log_dir).args([
-        "--test-dir".into(),
-        build.to_string_lossy().into_owned(),
-        "--show-only=json-v1".into(),
-    ]);
-    show = show.args(&cfg.ctest_args);
-    let show_out = runner.run(&show)?;
-    let Some(tests) = parse_ctest_json(&String::from_utf8_lossy(&show_out.stdout), build) else {
-        return Ok(Output::default());
+    let tests = if !cfg.target.is_empty() {
+        crate::dynamic::targets::resolve_test_cases(build, &cfg.target)?
+    } else {
+        let mut show = Cmd::new("ctest", log_dir).args([
+            "--test-dir".into(),
+            build.to_string_lossy().into_owned(),
+            "--show-only=json-v1".into(),
+        ]);
+        show = show.args(&cfg.ctest_args);
+        let show_out = runner.run(&show)?;
+        let Some(tests) = parse_ctest_json(&String::from_utf8_lossy(&show_out.stdout), build)
+        else {
+            return Ok(Output::default());
+        };
+        if tests.is_empty() {
+            return Err(Error::Environment(format!(
+                "CTest found no tests in {} for the valgrind profile; temper dynamic needs tests added with add_test()",
+                build.display()
+            )));
+        }
+        tests
     };
-    if tests.is_empty() {
-        return Err(Error::Environment(format!(
-            "CTest found no tests in {} for the valgrind profile; temper dynamic needs tests added with add_test()",
-            build.display()
-        )));
-    }
 
     let timeout = Duration::from_secs(u64::from(cfg.test_timeout_s.get()));
     let mut output = Output::default();

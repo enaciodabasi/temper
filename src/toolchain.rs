@@ -193,8 +193,11 @@ pub fn static_needs(tools: &[StaticTool]) -> Vec<Need> {
         .collect()
 }
 
-pub fn dynamic_needs(profiles: &[DynamicProfile]) -> Vec<Need> {
-    let mut needs = vec![Need::One(Tool::Cmake), Need::One(Tool::Ctest)];
+pub fn dynamic_needs(profiles: &[DynamicProfile], custom_targets: bool) -> Vec<Need> {
+    let mut needs = vec![Need::One(Tool::Cmake)];
+    if !custom_targets {
+        needs.push(Need::One(Tool::Ctest));
+    }
     if profiles
         .iter()
         .any(|p| matches!(p, DynamicProfile::AsanUbsan | DynamicProfile::Tsan))
@@ -267,12 +270,12 @@ pub fn build_time_needs(compare: bool) -> Vec<Need> {
     needs
 }
 
-pub fn mem_needs(compare: bool) -> Vec<Need> {
-    let mut needs = vec![
-        Need::One(Tool::Cmake),
-        Need::One(Tool::Ctest),
-        Need::One(Tool::Valgrind),
-    ];
+pub fn mem_needs(compare: bool, custom_targets: bool) -> Vec<Need> {
+    let mut needs = vec![Need::One(Tool::Cmake)];
+    if !custom_targets {
+        needs.push(Need::One(Tool::Ctest));
+    }
+    needs.push(Need::One(Tool::Valgrind));
     if compare {
         needs.push(Need::One(Tool::Git));
     }

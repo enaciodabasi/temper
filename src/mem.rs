@@ -355,6 +355,7 @@ pub fn run_tests(
     build: &Path,
     log_dir: &Path,
     cfg: &MemConfig,
+    dynamic_targets: &[crate::config::DynamicTargetConfig],
     filter: Option<&str>,
     top_sites: usize,
 ) -> Result<MemProfile> {
@@ -368,16 +369,21 @@ pub fn run_tests(
     fs::create_dir_all(log_dir).map_err(|e| Error::io(log_dir, e))?;
     clear_dhat_logs(log_dir)?;
 
-    let mut show = Cmd::new("ctest", log_dir).args([
-        "--test-dir".into(),
-        build.to_string_lossy().into_owned(),
-        "--show-only=json-v1".into(),
-    ]);
-    show = show.args(&cfg.ctest_args);
-    let show_out = runner.run(&show)?;
-    let Some(mut tests) = parse_ctest_json(&String::from_utf8_lossy(&show_out.stdout), build)
-    else {
-        return Ok(MemProfile::default());
+    let mut tests = if !dynamic_targets.is_empty() {
+        crate::dynamic::targets::resolve_test_cases(build, dynamic_targets)?
+    } else {
+        let mut show = Cmd::new("ctest", log_dir).args([
+            "--test-dir".into(),
+            build.to_string_lossy().into_owned(),
+            "--show-only=json-v1".into(),
+        ]);
+        show = show.args(&cfg.ctest_args);
+        let show_out = runner.run(&show)?;
+        let Some(tests) = parse_ctest_json(&String::from_utf8_lossy(&show_out.stdout), build)
+        else {
+            return Ok(MemProfile::default());
+        };
+        tests
     };
 
     if !cfg.tests.is_empty() {

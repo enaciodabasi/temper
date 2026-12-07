@@ -5,6 +5,7 @@ pub mod coverage;
 pub mod ctest;
 pub mod remote;
 pub mod sanitizer_log;
+pub mod targets;
 pub mod valgrind;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,7 +99,7 @@ pub fn run(
     } else {
         None
     };
-    if remote.is_some() {
+    if remote.is_some() || !ctx.config.dynamic.target.is_empty() {
         discover::write_query(&ctx.build_out.join("build").join(name))?;
     }
     let build = build::prepare(&build_ctx, build_profile(profile))?;
@@ -176,6 +177,20 @@ pub fn run(
             reps
         };
         (reps, outcome.failed, outcome.executables, None)
+    } else if !ctx.config.dynamic.target.is_empty() {
+        let profraw =
+            (with_coverage && family == Some(Family::Clang)).then_some(profiles.as_path());
+        let (failed, executables) = targets::run_local(
+            ctx.runner,
+            &build,
+            &log_dir,
+            &ctx.config.dynamic,
+            &suppressions,
+            !with_coverage,
+            profraw,
+        )?;
+        let reports = read_reports(&log_dir)?;
+        (reports, failed, executables, None)
     } else {
         let mut cmd = ctest::command(
             &build,
@@ -356,7 +371,10 @@ fn clear_logs(dir: &Path) -> Result<()> {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "profraw" {
             fs::remove_dir_all(entry.path()).map_err(|e| Error::io(entry.path(), e))?;
-        } else if name == ctest::JUNIT || ctest::LOG_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        } else if name == ctest::JUNIT
+            || name.ends_with(".junit.xml")
+            || ctest::LOG_PREFIXES.iter().any(|p| name.starts_with(p))
+        {
             fs::remove_file(entry.path()).map_err(|e| Error::io(entry.path(), e))?;
         }
     }

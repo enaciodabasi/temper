@@ -153,14 +153,16 @@ temper static --update-baseline
 
 ### `temper dynamic`
 
-Builds and runs CTest for each selected profile (`asan-ubsan`, `tsan`, `msan`, `valgrind`,
-`coverage`), parses sanitizer reports, Valgrind XML, and JUnit XML, computes GCC (`gcov`) or LLVM
-(`llvm-cov`) line/function coverage, and writes `<out>/dynamic/findings.sarif`,
-`<out>/dynamic/report.json`, `<out>/dynamic/report.md`, and `<out>/dynamic/lcov.info` (when
-`coverage` runs). `msan` requires Clang (skips on GCC projects); `valgrind` works with both GCC
-and Clang. Pass `--remote NAME` to cross-compile locally, stage and run tests on a named
-`[remotes.<NAME>]` SSH board, and pull sanitizer logs / Valgrind XML / coverage artifacts back for
-local parsing and gating.
+Builds and runs CTest (or direct GoogleTest / Catch2 binaries configured via `[[dynamic.target]]`)
+for each selected profile (`asan-ubsan`, `tsan`, `msan`, `valgrind`, `coverage`), parses sanitizer
+reports, Valgrind XML, and JUnit XML, computes GCC (`gcov`) or LLVM (`llvm-cov`) line/function
+coverage, and writes `<out>/dynamic/findings.sarif`, `<out>/dynamic/report.json`,
+`<out>/dynamic/report.md`, and `<out>/dynamic/lcov.info` (when `coverage` runs). `msan` requires
+Clang (skips on GCC projects); `valgrind` works with both GCC and Clang. Pass `--remote NAME` to
+cross-compile locally, stage and run tests on a named `[remotes.<NAME>]` SSH board, and pull
+sanitizer logs / Valgrind XML / coverage artifacts back for local parsing and gating. When
+`[[dynamic.target]]` is set, it replaces CTest for both `temper dynamic` and `temper mem` (and
+`ctest` is no longer required).
 
 ```sh
 temper dynamic --profiles asan-ubsan,tsan,coverage
@@ -337,6 +339,14 @@ test_timeout_s = 300                 # per-test timeout in seconds
 # ubsan_suppressions = "ubsan.supp"  # optional UBSan suppression file
 # valgrind_suppressions = "vg.supp"  # optional Valgrind suppression file
 valgrind_args = []                   # extra arguments passed to valgrind
+
+# Non-CTest test runners (replaces CTest for `dynamic` and `mem` when present):
+# [[dynamic.target]]
+# name = "unit_tests"                # unique display/log name (and default CMake target)
+# target = "unit_tests_exe"          # optional CMake target override
+# runner = "gtest"                   # "gtest" (default) | "catch2"
+# args = ["--gtest_filter=Math.*"]   # extra CLI args passed to the test binary
+# env = { TEST_MODE = "fast" }       # extra environment variables
 
 [bench]
 targets = []                # empty = auto-discover executables linking benchmark (mutually exclusive with [[bench.target]])

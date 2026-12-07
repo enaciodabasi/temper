@@ -315,7 +315,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 None => None,
             };
             let profiles = pick(profiles, &config.dynamic.profiles);
-            let mut needs = toolchain::dynamic_needs(profiles);
+            let mut needs = toolchain::dynamic_needs(profiles, !config.dynamic.target.is_empty());
             if changed_since.is_some() {
                 needs.push(toolchain::Need::One(toolchain::Tool::Git));
             }
@@ -432,7 +432,7 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
             if base.is_none() && head.is_some() {
                 return Err(Error::Usage("--head requires --base".into()));
             }
-            let needs = toolchain::mem_needs(base.is_some());
+            let needs = toolchain::mem_needs(base.is_some(), !config.dynamic.target.is_empty());
             let probes = toolchain::require(&runner, &project.root, "mem", &needs)?;
             let opts = cmd::mem::Options {
                 base: base.as_deref(),
@@ -488,7 +488,10 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 }
             }
             if run_dynamic {
-                needs.extend(toolchain::dynamic_needs(profiles));
+                needs.extend(toolchain::dynamic_needs(
+                    profiles,
+                    !config.dynamic.target.is_empty(),
+                ));
                 if changed_since.is_some() {
                     needs.push(toolchain::Need::One(toolchain::Tool::Git));
                 }

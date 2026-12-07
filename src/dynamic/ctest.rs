@@ -160,12 +160,15 @@ pub struct FailedTest {
     pub output: String,
 }
 
-/// The failed tests in CTest's JUnit output, with CTest's failure message and `<system-out>`.
+/// The failed tests in JUnit XML (CTest, GoogleTest, or Catch2), with failure message and
+/// `<system-out>` / `<failure>` text.
 pub fn failed_tests(junit: &str) -> std::result::Result<Vec<FailedTest>, quick_xml::Error> {
     let mut reader = Reader::from_str(junit);
     let mut failed = Vec::new();
-    let mut current: Option<FailedTest> = None;
+    let mut current: Option<(FailedTest, bool)> = None;
     let mut in_sysout = false;
+    let mut in_failure = false;
+    let mut failure_text = String::new();
     loop {
         match reader.read_event()? {
             Event::Start(e) if e.name().as_ref() == "testcase" => {
@@ -176,13 +179,23 @@ pub fn failed_tests(junit: &str) -> std::result::Result<Vec<FailedTest>, quick_x
                             .map(|v| v.into_owned())
                     })
                 };
-                current = attr("name")
-                    .filter(|_| attr("status").as_deref() == Some("fail"))
-                    .map(|name| FailedTest {
-                        name,
-                        message: "Failed".into(),
-                        output: String::new(),
-                    });
+                let is_fail = attr("status").as_deref() == Some("fail");
+                let classname = attr("classname").filter(|c| !c.is_empty());
+                current = attr("name").map(|name| {
+                    let full_name = match classname {
+                        Some(cls) if cls != name => format!("{cls}.{name}"),
+                        _ => name,
+                    };
+                    (
+                        FailedTest {
+                            name: full_name,
+                            message: "Failed".into(),
+                            output: String::new(),
+                        },
+                        is_fail,
+                    )
+                });
+                failure_text.clear();
             }
             Event::Empty(e) if e.name().as_ref() == "testcase" => {
                 let attr = |n| {
@@ -192,24 +205,43 @@ pub fn failed_tests(junit: &str) -> std::result::Result<Vec<FailedTest>, quick_x
                             .map(|v| v.into_owned())
                     })
                 };
-                if let Some(name) =
-                    attr("name").filter(|_| attr("status").as_deref() == Some("fail"))
-                {
-                    failed.push(FailedTest {
-                        name,
-                        message: "Failed".into(),
-                        output: String::new(),
-                    });
+                if attr("status").as_deref() == Some("fail") {
+                    if let Some(name) = attr("name") {
+                        failed.push(FailedTest {
+                            name,
+                            message: "Failed".into(),
+                            output: String::new(),
+                        });
+                    }
                 }
             }
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "failure" => {
-                if let Some(test) = current.as_mut() {
+            Event::Start(e) if matches!(e.name().as_ref(), "failure" | "error") => {
+                if let Some((test, is_fail)) = current.as_mut() {
+                    *is_fail = true;
+                    in_failure = true;
+                    failure_text.clear();
                     if let Some(msg) = e.try_get_attribute("message").ok().flatten().and_then(|a| {
                         a.normalized_value(XmlVersion::Implicit1_0)
                             .ok()
                             .map(|v| v.into_owned())
                     }) {
-                        test.message = msg;
+                        if !msg.trim().is_empty() {
+                            test.message = msg;
+                        }
+                    }
+                }
+            }
+            Event::Empty(e) if matches!(e.name().as_ref(), "failure" | "error") => {
+                if let Some((test, is_fail)) = current.as_mut() {
+                    *is_fail = true;
+                    if let Some(msg) = e.try_get_attribute("message").ok().flatten().and_then(|a| {
+                        a.normalized_value(XmlVersion::Implicit1_0)
+                            .ok()
+                            .map(|v| v.into_owned())
+                    }) {
+                        if !msg.trim().is_empty() {
+                            test.message = msg;
+                        }
                     }
                 }
             }
@@ -217,34 +249,49 @@ pub fn failed_tests(junit: &str) -> std::result::Result<Vec<FailedTest>, quick_x
                 in_sysout = true;
             }
             Event::Text(e) if in_sysout => {
-                if let Some(test) = current.as_mut() {
+                if let Some((test, _)) = current.as_mut() {
                     test.output.push_str(e.as_ref());
                 }
             }
             Event::CData(e) if in_sysout => {
-                if let Some(test) = current.as_mut() {
+                if let Some((test, _)) = current.as_mut() {
                     test.output.push_str(e.as_ref());
                 }
             }
             Event::GeneralRef(e) if in_sysout => {
-                if let Some(test) = current.as_mut() {
-                    let s = match e.as_ref() {
-                        "lt" => "<",
-                        "gt" => ">",
-                        "amp" => "&",
-                        "quot" => "\"",
-                        "apos" => "'",
-                        _ => "",
-                    };
-                    test.output.push_str(s);
+                if let Some((test, _)) = current.as_mut() {
+                    test.output.push_str(decode_entity(e.as_ref()));
                 }
+            }
+            Event::Text(e) if in_failure => {
+                failure_text.push_str(e.as_ref());
+            }
+            Event::CData(e) if in_failure => {
+                failure_text.push_str(e.as_ref());
+            }
+            Event::GeneralRef(e) if in_failure => {
+                failure_text.push_str(decode_entity(e.as_ref()));
             }
             Event::End(e) if e.name().as_ref() == "system-out" => {
                 in_sysout = false;
             }
+            Event::End(e) if matches!(e.name().as_ref(), "failure" | "error") => {
+                in_failure = false;
+                if let Some((test, _)) = current.as_mut() {
+                    let trimmed = failure_text.trim();
+                    if test.message == "Failed" && !trimmed.is_empty() {
+                        test.message = trimmed.lines().next().unwrap_or("Failed").to_owned();
+                    }
+                    if test.output.is_empty() && !trimmed.is_empty() {
+                        test.output.push_str(trimmed);
+                    }
+                }
+                failure_text.clear();
+            }
             Event::End(e) if e.name().as_ref() == "testcase" => {
                 in_sysout = false;
-                if let Some(test) = current.take() {
+                in_failure = false;
+                if let Some((test, true)) = current.take() {
                     failed.push(test);
                 }
             }
@@ -253,6 +300,17 @@ pub fn failed_tests(junit: &str) -> std::result::Result<Vec<FailedTest>, quick_x
         }
     }
     Ok(failed)
+}
+
+fn decode_entity(ent: &str) -> &'static str {
+    match ent {
+        "lt" => "<",
+        "gt" => ">",
+        "amp" => "&",
+        "quot" => "\"",
+        "apos" => "'",
+        _ => "",
+    }
 }
 
 /// Each test's executable, from `ctest --show-only=json-v1`.
@@ -404,5 +462,41 @@ mod tests {
         let err = resolve_suppressions(root, &bad).unwrap_err();
         assert_eq!(err.exit_code(), 2);
         assert!(err.to_string().contains("no_such.supp"), "{err}");
+    }
+
+    #[test]
+    fn parses_gtest_and_catch2_junit_failures() {
+        let gtest_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="2" failures="1" name="AllTests">
+  <testsuite name="MathTest" tests="2" failures="1">
+    <testcase name="Passes" status="run" result="completed" time="0.001" classname="MathTest" />
+    <testcase name="Fails" status="run" result="completed" time="0.001" classname="MathTest">
+      <failure message="math_test.cpp:10&#x0A;Expected: 4" type=""><![CDATA[math_test.cpp:10
+Expected: 4]]></failure>
+    </testcase>
+  </testsuite>
+</testsuites>"#;
+        let failed = failed_tests(gtest_xml).unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].name, "MathTest.Fails");
+        assert!(failed[0].message.contains("math_test.cpp:10"));
+        assert!(failed[0].output.contains("Expected: 4"));
+
+        let catch2_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="catch_test" errors="0" failures="1" tests="2">
+    <testcase classname="catch_test.global" name="passes" time="0.0001"/>
+    <testcase classname="catch_test.global" name="fails check" time="0.0001">
+      <failure message="1 == 2" type="REQUIRE">
+file.cpp:12
+      </failure>
+    </testcase>
+  </testsuite>
+</testsuites>"#;
+        let failed = failed_tests(catch2_xml).unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].name, "catch_test.global.fails check");
+        assert_eq!(failed[0].message, "1 == 2");
+        assert!(failed[0].output.contains("file.cpp:12"));
     }
 }
