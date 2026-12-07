@@ -10,9 +10,9 @@ use std::time::SystemTime;
 use crate::bench::compare::{self, Class, MIN_RELIABLE_SAMPLES};
 use crate::bench::noise::Noise;
 use crate::bench::worktree::{self, Worktree};
-use crate::bench::{self, Sample, Side, discover, run};
+use crate::bench::{self, Sample, Side, discover, parse as bench_parse, run};
 use crate::build::{self, Profile};
-use crate::config::{Config, ProjectConfig, RemoteConfig};
+use crate::config::{BenchHarness, BenchOutput, Config, ProjectConfig, RemoteConfig, RepeatMode};
 use crate::error::{Error, Result, Verdict};
 use crate::exec::{self, Cmd, Runner};
 use crate::project::Project;
@@ -223,10 +223,11 @@ fn run_head_only(
     step_summary: Option<&Path>,
 ) -> Result<SingleOutcome> {
     let remote = target.as_remote();
+    check_remote_compatibility(config, remote)?;
     let eff_project = effective_project(config, remote);
     fs::create_dir_all(build_out).map_err(|e| Error::io(build_out, e))?;
 
-    let (build, executables) = build_and_discover(
+    let (build, bench_targets) = build_and_discover(
         runner,
         project,
         &eff_project,
@@ -235,15 +236,15 @@ fn run_head_only(
         build_out,
         opts.jobs,
     )?;
-    if executables.is_empty() {
+    if bench_targets.is_empty() {
         eprintln!(
-            "temper bench: no Google Benchmark executables found; list them in bench.targets or link benchmark::benchmark"
+            "temper bench: no benchmark executables found; list them in bench.targets, [[bench.target]], or link benchmark::benchmark"
         );
     }
 
     let configured_cpu = configured_cpu(config, remote);
     let (mut executor, noise, cpu) = Executor::prepare(runner, configured_cpu, remote, out)?;
-    executor.stage_side("head", &project.root, &build, &executables)?;
+    executor.stage_side("head", &project.root, &build, &bench_targets)?;
 
     let run_opts = run::Options {
         repetitions: config.bench.repetitions.get(),
@@ -252,13 +253,17 @@ fn run_head_only(
     };
     let logs = out.join("logs").join("bench");
     fs::create_dir_all(&logs).map_err(|e| Error::io(&logs, e))?;
-    let (mut samples, mut version) = (Vec::new(), None);
-    for exe in &executables {
-        let name = exe.file_name().unwrap_or(exe.as_os_str()).to_string_lossy();
-        let results = logs.join(format!("{name}.json"));
-        let (found, v) = executor.run_executable("head", exe, &results, &build, &run_opts)?;
+    let mut samples = Vec::new();
+    let mut versions: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
+    for bt in &bench_targets {
+        let results = logs.join(format!("{}.{}", bt.name, bt.result_extension()));
+        let (found, v) =
+            executor.run_target("head", bt, &results, &build, &project.root, &run_opts)?;
         samples.extend(found);
-        version = version.or(v);
+        let entry = versions.entry(bt.harness.as_str()).or_insert(None);
+        if entry.is_none() {
+            *entry = v;
+        }
     }
     let env = executor.finish_and_env(&noise, configured_cpu, cpu);
     let arch = env
@@ -272,7 +277,7 @@ fn run_head_only(
     write_report(
         out,
         Verdict::Pass,
-        version,
+        &versions,
         &env,
         Some(&benchmarks),
         None,
@@ -305,6 +310,7 @@ fn run_compare(
     step_summary: Option<&Path>,
 ) -> Result<SingleOutcome> {
     let remote = target.as_remote();
+    check_remote_compatibility(config, remote)?;
     let base_wt = Worktree::create(runner, &project.root, out, base_ref, "base")?;
     let head_wt = match opts.head {
         Some(head_ref) => Some(Worktree::create(
@@ -336,7 +342,7 @@ fn run_compare(
     fs::create_dir_all(&base_out).map_err(|e| Error::io(&base_out, e))?;
     fs::create_dir_all(&head_out).map_err(|e| Error::io(&head_out, e))?;
 
-    let (base_build, base_exes) = build_and_discover(
+    let (base_build, base_targets) = build_and_discover(
         runner,
         &base_proj,
         &eff_project,
@@ -345,7 +351,7 @@ fn run_compare(
         &base_out,
         opts.jobs,
     )?;
-    let (head_build, head_exes) = build_and_discover(
+    let (head_build, head_targets) = build_and_discover(
         runner,
         &head_proj,
         &eff_project,
@@ -354,16 +360,16 @@ fn run_compare(
         &head_out,
         opts.jobs,
     )?;
-    if base_exes.is_empty() && head_exes.is_empty() {
+    if base_targets.is_empty() && head_targets.is_empty() {
         eprintln!(
-            "temper bench: no Google Benchmark executables found; list them in bench.targets or link benchmark::benchmark"
+            "temper bench: no benchmark executables found; list them in bench.targets, [[bench.target]], or link benchmark::benchmark"
         );
     }
 
     let configured_cpu = configured_cpu(config, remote);
     let (mut executor, noise, cpu) = Executor::prepare(runner, configured_cpu, remote, out)?;
-    executor.stage_side("base", base_wt.path(), &base_build, &base_exes)?;
-    executor.stage_side("head", head_root, &head_build, &head_exes)?;
+    executor.stage_side("base", base_wt.path(), &base_build, &base_targets)?;
+    executor.stage_side("head", head_root, &head_build, &head_targets)?;
 
     let run_opts = run::Options {
         repetitions: config.bench.repetitions.get(),
@@ -374,7 +380,7 @@ fn run_compare(
     fs::create_dir_all(&logs).map_err(|e| Error::io(&logs, e))?;
 
     let (mut base_samples, mut head_samples) = (Vec::<Sample>::new(), Vec::<Sample>::new());
-    let mut version = None;
+    let mut versions: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
     for round in 1..=config.bench.rounds.get() {
         if let Some(err) = exec::interrupted_error() {
             return Err(err);
@@ -385,17 +391,35 @@ fn run_compare(
             [Side::Head, Side::Base]
         };
         for side in order {
-            let (build_dir, exes, sink) = match side {
-                Side::Base => (&base_build, &base_exes, &mut base_samples),
-                Side::Head => (&head_build, &head_exes, &mut head_samples),
+            let (build_dir, source_dir, targets, sink) = match side {
+                Side::Base => (
+                    &base_build,
+                    base_wt.path(),
+                    &base_targets,
+                    &mut base_samples,
+                ),
+                Side::Head => (&head_build, head_root, &head_targets, &mut head_samples),
             };
-            for exe in exes {
-                let name = exe.file_name().unwrap_or(exe.as_os_str()).to_string_lossy();
-                let results = logs.join(format!("{}-{name}-r{round}.json", side.name()));
-                let (found, v) =
-                    executor.run_executable(side.name(), exe, &results, build_dir, &run_opts)?;
+            for bt in targets {
+                let results = logs.join(format!(
+                    "{}-{}-r{round}.{}",
+                    side.name(),
+                    bt.name,
+                    bt.result_extension()
+                ));
+                let (found, v) = executor.run_target(
+                    side.name(),
+                    bt,
+                    &results,
+                    build_dir,
+                    source_dir,
+                    &run_opts,
+                )?;
                 sink.extend(found);
-                version = version.or(v);
+                let entry = versions.entry(bt.harness.as_str()).or_insert(None);
+                if entry.is_none() {
+                    *entry = v;
+                }
             }
         }
     }
@@ -431,7 +455,7 @@ fn run_compare(
     write_report(
         out,
         verdict,
-        version,
+        &versions,
         &env,
         None,
         Some(&verdicts),
@@ -458,16 +482,26 @@ fn run_compare(
 fn write_report(
     out: &Path,
     verdict: Verdict,
-    version: Option<String>,
+    versions: &BTreeMap<&'static str, Option<String>>,
     env: &BTreeMap<String, String>,
     benchmarks: Option<&[bench::Benchmark]>,
     comparison: Option<&[compare::BenchVerdict]>,
     step_summary: Option<&Path>,
 ) -> Result<()> {
-    let tools = [ToolInfo {
-        name: "google-benchmark".into(),
-        version: version.unwrap_or_else(|| "unknown".into()),
-    }];
+    let tools: Vec<ToolInfo> = if versions.is_empty() {
+        vec![ToolInfo {
+            name: "google-benchmark".into(),
+            version: "unknown".into(),
+        }]
+    } else {
+        versions
+            .iter()
+            .map(|(&name, version)| ToolInfo {
+                name: name.into(),
+                version: version.clone().unwrap_or_else(|| "unknown".into()),
+            })
+            .collect()
+    };
     Report {
         command: "bench",
         verdict,
@@ -510,6 +544,24 @@ fn build_root(out: &Path, remote: Option<(&str, &RemoteConfig)>) -> PathBuf {
     }
 }
 
+fn check_remote_compatibility(
+    config: &Config,
+    remote: Option<(&str, &RemoteConfig)>,
+) -> Result<()> {
+    let Some((remote_name, _)) = remote else {
+        return Ok(());
+    };
+    for entry in &config.bench.target {
+        if entry.is_external_command() {
+            return Err(Error::Config(format!(
+                "remote '{remote_name}': [[bench.target]] '{}' uses an external 'command', which is not supported with --remote (use a CMake target instead)",
+                entry.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn build_and_discover(
     runner: &dyn Runner,
     project: &Project,
@@ -518,8 +570,28 @@ fn build_and_discover(
     probes: &Probes,
     out: &Path,
     jobs: usize,
-) -> Result<(PathBuf, Vec<PathBuf>)> {
-    discover::write_query(&out.join("build").join(Profile::Bench.name()))?;
+) -> Result<(PathBuf, Vec<run::Target>)> {
+    let build = out.join("build").join(Profile::Bench.name());
+    if config.bench.skip_build {
+        let targets = config
+            .bench
+            .target
+            .iter()
+            .map(|entry| run::Target {
+                name: entry.name.clone(),
+                executable: run::Executable::Command(entry.command.clone()),
+                harness: entry.harness,
+                args: entry.args.clone(),
+                filter_args: entry.filter_args.clone(),
+                env: entry.env.clone(),
+                output: entry.effective_output(),
+                repeat: entry.effective_repeat(),
+            })
+            .collect();
+        return Ok((build, targets));
+    }
+
+    discover::write_query(&build)?;
     let ctx = build::Ctx {
         runner,
         project,
@@ -529,8 +601,53 @@ fn build_and_discover(
         jobs,
     };
     let build = build::prepare(&ctx, Profile::Bench)?;
+
+    if !config.bench.target.is_empty() {
+        let cmake_names: Vec<String> = config
+            .bench
+            .target
+            .iter()
+            .filter_map(|e| e.cmake_target_name().map(str::to_owned))
+            .collect();
+        let resolved_paths = if cmake_names.is_empty() {
+            Vec::new()
+        } else {
+            discover::executables(&build, &cmake_names)?
+        };
+        let mut path_iter = resolved_paths.into_iter();
+        let mut targets = Vec::with_capacity(config.bench.target.len());
+        for entry in &config.bench.target {
+            let executable = if entry.is_external_command() {
+                run::Executable::Command(entry.command.clone())
+            } else {
+                let exe = path_iter.next().ok_or_else(|| {
+                    Error::Config(format!(
+                        "[[bench.target]] '{}': failed to resolve CMake executable",
+                        entry.name
+                    ))
+                })?;
+                run::Executable::Binary(exe)
+            };
+            targets.push(run::Target {
+                name: entry.name.clone(),
+                executable,
+                harness: entry.harness,
+                args: entry.args.clone(),
+                filter_args: entry.filter_args.clone(),
+                env: entry.env.clone(),
+                output: entry.effective_output(),
+                repeat: entry.effective_repeat(),
+            });
+        }
+        return Ok((build, targets));
+    }
+
     let executables = discover::executables(&build, &config.bench.targets)?;
-    Ok((build, executables))
+    let targets = executables
+        .into_iter()
+        .map(run::Target::google_benchmark)
+        .collect();
+    Ok((build, targets))
 }
 
 enum Executor<'a> {
@@ -597,15 +714,22 @@ impl<'a> Executor<'a> {
         side_key: &str,
         project_root: &Path,
         build_dir: &Path,
-        executables: &[PathBuf],
+        targets: &[run::Target],
     ) -> Result<()> {
         let Self::Remote(remote) = self else {
             return Ok(());
         };
+        let executables: Vec<PathBuf> = targets
+            .iter()
+            .filter_map(|t| match &t.executable {
+                run::Executable::Binary(p) => Some(p.clone()),
+                run::Executable::Command(_) => None,
+            })
+            .collect();
         if executables.is_empty() {
             return Ok(());
         }
-        let mut paths: Vec<PathBuf> = executables.to_vec();
+        let mut paths = executables;
         paths.extend(discover::shared_libraries(build_dir)?);
         for extra in &remote.config.stage_files {
             let resolved = if extra.is_absolute() {
@@ -627,17 +751,38 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    fn run_executable(
+    fn run_target(
         &self,
         side_key: &str,
-        exe: &Path,
+        target: &run::Target,
         results: &Path,
         build_dir: &Path,
+        source_dir: &Path,
         opts: &run::Options<'_>,
     ) -> Result<(Vec<Sample>, Option<String>)> {
         match self {
-            Self::Local { runner } => run::run(*runner, exe, results, build_dir, opts),
+            Self::Local { runner } => {
+                let cwd = match &target.executable {
+                    run::Executable::Binary(_) => build_dir,
+                    run::Executable::Command(_) => source_dir,
+                };
+                let ctx = run::Context {
+                    cwd,
+                    build_dir,
+                    source_dir,
+                };
+                run::run_target(*runner, target, results, &ctx, opts)
+            }
             Self::Remote(remote) => {
+                let exe = match &target.executable {
+                    run::Executable::Binary(p) => p,
+                    run::Executable::Command(_) => {
+                        return Err(Error::Config(format!(
+                            "remote '{}': [[bench.target]] '{}' uses an external 'command', which is not supported with --remote",
+                            remote.name, target.name
+                        )));
+                    }
+                };
                 let exe_name = exe.file_name().map_or_else(
                     || exe.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
@@ -645,17 +790,89 @@ impl<'a> Executor<'a> {
                 let remote_dir = remote.staged_dirs.get(side_key).ok_or_else(|| {
                     Error::Environment(format!("remote staging directory missing for {side_key}"))
                 })?;
-                let text = remote.session.run_bench(remote_dir, &exe_name, opts)?;
-                fs::write(results, &text).map_err(|e| Error::io(results, e))?;
-                if opts.filter.is_some() && text.trim().is_empty() {
-                    return Ok((Vec::new(), None));
+
+                let is_default_gbench = target.harness == BenchHarness::GoogleBenchmark
+                    && target.args.is_empty()
+                    && target.filter_args.is_empty()
+                    && target.env.is_empty()
+                    && target.repeat == RepeatMode::Internal;
+                if is_default_gbench {
+                    let text = remote.session.run_bench(remote_dir, &exe_name, opts)?;
+                    fs::write(results, &text).map_err(|e| Error::io(results, e))?;
+                    if opts.filter.is_some() && text.trim().is_empty() {
+                        return Ok((Vec::new(), None));
+                    }
+                    return bench_parse::parse(target.harness, &text, &target.name).map_err(|e| {
+                        Error::Environment(format!(
+                            "remote benchmark executable {} on {} wrote unreadable results: {e}",
+                            target.name,
+                            remote.session.host()
+                        ))
+                    });
                 }
-                run::parse(&text, &exe_name).map_err(|e| {
-                    Error::Environment(format!(
-                        "remote benchmark executable {exe_name} on {} wrote unreadable results: {e}",
-                        remote.session.host()
-                    ))
-                })
+
+                let runs = match target.repeat {
+                    RepeatMode::Internal => 1,
+                    RepeatMode::External => opts.repetitions,
+                };
+                let remote_exe = format!("{remote_dir}/{exe_name}");
+                let remote_dir_path = Path::new(remote_dir);
+                let ctx = run::Context {
+                    cwd: remote_dir_path,
+                    build_dir: remote_dir_path,
+                    source_dir: remote_dir_path,
+                };
+                let mut all_samples = Vec::new();
+                let mut version = None;
+                for rep in 1..=runs {
+                    if let Some(err) = exec::interrupted_error() {
+                        return Err(err);
+                    }
+                    let local_results = if runs == 1 {
+                        results.to_path_buf()
+                    } else {
+                        run::rep_path(results, rep)
+                    };
+                    let remote_out = if target.output == BenchOutput::File {
+                        Some(format!(
+                            "{remote_dir}/.temper-out-{}-r{rep}.{}",
+                            target.name,
+                            target.result_extension()
+                        ))
+                    } else {
+                        None
+                    };
+                    let out_path = remote_out
+                        .as_deref()
+                        .map(Path::new)
+                        .unwrap_or(remote_dir_path);
+                    let inv =
+                        run::build_invocation(target, Some(&remote_exe), out_path, &ctx, opts);
+                    let text = remote.session.run_bench_command(
+                        remote_dir,
+                        &target.name,
+                        &inv,
+                        remote_out.as_deref(),
+                    )?;
+                    fs::write(&local_results, &text).map_err(|e| Error::io(&local_results, e))?;
+                    if target.harness == BenchHarness::GoogleBenchmark
+                        && opts.filter.is_some()
+                        && text.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    let (samples, v) =
+                        bench_parse::parse(target.harness, &text, &target.name).map_err(|e| {
+                            Error::Environment(format!(
+                                "remote benchmark executable {} on {} wrote unreadable results: {e}",
+                                target.name,
+                                remote.session.host()
+                            ))
+                        })?;
+                    all_samples.extend(samples);
+                    version = version.or(v);
+                }
+                Ok((all_samples, version))
             }
         }
     }

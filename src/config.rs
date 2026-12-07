@@ -187,6 +187,10 @@ impl Default for DynamicConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct BenchConfig {
     pub targets: Vec<String>,
+    /// Per-target benchmark configuration (`[[bench.target]]`). Replaces auto-discovery when set.
+    pub target: Vec<BenchTargetConfig>,
+    /// Skip CMake configure/build; requires all `[[bench.target]]` entries to use `command`.
+    pub skip_build: bool,
     pub repetitions: NonZeroU32,
     pub rounds: NonZeroU32,
     #[serde(deserialize_with = "probability")]
@@ -200,11 +204,109 @@ impl Default for BenchConfig {
     fn default() -> Self {
         Self {
             targets: Vec::new(),
+            target: Vec::new(),
+            skip_build: false,
             repetitions: NonZeroU32::new(10).expect("nonzero"),
             rounds: NonZeroU32::new(3).expect("nonzero"),
             alpha: 0.05,
             threshold_pct: 5.0,
             cpu: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BenchHarness {
+    #[default]
+    GoogleBenchmark,
+    Catch2,
+    Nanobench,
+    Custom,
+}
+
+impl BenchHarness {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GoogleBenchmark => "google-benchmark",
+            Self::Catch2 => "catch2",
+            Self::Nanobench => "nanobench",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn default_output(self) -> BenchOutput {
+        match self {
+            Self::GoogleBenchmark | Self::Catch2 => BenchOutput::File,
+            Self::Nanobench | Self::Custom => BenchOutput::Stdout,
+        }
+    }
+
+    pub fn default_repeat(self) -> RepeatMode {
+        match self {
+            Self::Catch2 => RepeatMode::External,
+            Self::GoogleBenchmark | Self::Nanobench | Self::Custom => RepeatMode::Internal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BenchOutput {
+    Stdout,
+    File,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RepeatMode {
+    Internal,
+    External,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BenchTargetConfig {
+    /// Display/log name, and default CMake executable target name when `target` and `command` are omitted.
+    pub name: String,
+    /// Optional CMake executable target name (overrides `name`; mutually exclusive with `command`).
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Optional external command/script argv (mutually exclusive with `target`).
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub harness: BenchHarness,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub filter_args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub output: Option<BenchOutput>,
+    #[serde(default)]
+    pub repeat: Option<RepeatMode>,
+}
+
+impl BenchTargetConfig {
+    pub fn effective_output(&self) -> BenchOutput {
+        self.output.unwrap_or_else(|| self.harness.default_output())
+    }
+
+    pub fn effective_repeat(&self) -> RepeatMode {
+        self.repeat.unwrap_or_else(|| self.harness.default_repeat())
+    }
+
+    pub fn is_external_command(&self) -> bool {
+        !self.command.is_empty()
+    }
+
+    pub fn cmake_target_name(&self) -> Option<&str> {
+        if self.is_external_command() {
+            None
+        } else {
+            Some(self.target.as_deref().unwrap_or(self.name.as_str()))
         }
     }
 }
@@ -428,7 +530,64 @@ pub fn load(root: &Path, explicit: Option<&Path>) -> Result<Config> {
             )));
         }
     }
+    validate_bench(&path, &cfg.bench)?;
     Ok(cfg)
+}
+
+fn validate_bench(path: &Path, bench: &BenchConfig) -> Result<()> {
+    if !bench.targets.is_empty() && !bench.target.is_empty() {
+        return Err(Error::Config(format!(
+            "{}: cannot set both bench.targets and [[bench.target]]",
+            path.display()
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in &bench.target {
+        if entry.name.trim().is_empty()
+            || entry.name.contains('/')
+            || entry.name.contains('\\')
+            || entry.name == "."
+            || entry.name == ".."
+        {
+            return Err(Error::Config(format!(
+                "{}: invalid [[bench.target]] name '{}': must be non-empty without path separators",
+                path.display(),
+                entry.name
+            )));
+        }
+        if !seen.insert(entry.name.as_str()) {
+            return Err(Error::Config(format!(
+                "{}: duplicate [[bench.target]] name '{}'",
+                path.display(),
+                entry.name
+            )));
+        }
+        if entry.target.is_some() && !entry.command.is_empty() {
+            return Err(Error::Config(format!(
+                "{}: [[bench.target]] '{}' cannot set both 'target' and 'command'",
+                path.display(),
+                entry.name
+            )));
+        }
+        if let Some(program) = entry.command.first() {
+            if program.trim().is_empty() {
+                return Err(Error::Config(format!(
+                    "{}: [[bench.target]] '{}' has an empty command program",
+                    path.display(),
+                    entry.name
+                )));
+            }
+        }
+    }
+    if bench.skip_build
+        && (bench.target.is_empty() || bench.target.iter().any(|t| !t.is_external_command()))
+    {
+        return Err(Error::Config(format!(
+            "{}: bench.skip_build = true requires [[bench.target]] entries with 'command' (no CMake targets)",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Formats a parse error as `PATH:LINE: message`, naming the key whose value is invalid.
@@ -600,5 +759,117 @@ ssh_options = ["Port=2222"]
         )
         .unwrap();
         assert_eq!(load(dir.path(), None).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn bench_target_config_parses_harnesses_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(FILE_NAME),
+            r#"
+[bench]
+repetitions = 5
+
+[[bench.target]]
+name = "catch_suite"
+target = "catch_exe"
+harness = "catch2"
+args = ["--benchmark-samples", "50"]
+
+[[bench.target]]
+name = "nano_suite"
+harness = "nanobench"
+
+[[bench.target]]
+name = "custom_script"
+command = ["python3", "bench.py"]
+harness = "custom"
+args = ["--reps", "{repetitions}", "--out", "{out}"]
+filter_args = ["--filter", "{filter}"]
+env = { MODE = "fast" }
+output = "file"
+repeat = "external"
+"#,
+        )
+        .unwrap();
+        let cfg = load(dir.path(), None).unwrap();
+        assert!(!cfg.bench.skip_build);
+        assert_eq!(cfg.bench.target.len(), 3);
+
+        let t0 = &cfg.bench.target[0];
+        assert_eq!(t0.harness, BenchHarness::Catch2);
+        assert_eq!(t0.cmake_target_name(), Some("catch_exe"));
+        assert_eq!(t0.effective_output(), BenchOutput::File);
+        assert_eq!(t0.effective_repeat(), RepeatMode::External);
+
+        let t1 = &cfg.bench.target[1];
+        assert_eq!(t1.harness, BenchHarness::Nanobench);
+        assert_eq!(t1.cmake_target_name(), Some("nano_suite"));
+        assert_eq!(t1.effective_output(), BenchOutput::Stdout);
+        assert_eq!(t1.effective_repeat(), RepeatMode::Internal);
+
+        let t2 = &cfg.bench.target[2];
+        assert_eq!(t2.harness, BenchHarness::Custom);
+        assert!(t2.is_external_command());
+        assert_eq!(t2.cmake_target_name(), None);
+        assert_eq!(t2.effective_output(), BenchOutput::File);
+        assert_eq!(t2.effective_repeat(), RepeatMode::External);
+        assert_eq!(t2.env.get("MODE").map(String::as_str), Some("fast"));
+    }
+
+    #[test]
+    fn bench_target_config_validation_errors() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Both bench.targets and [[bench.target]]
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[bench]\ntargets = [\"a\"]\n[[bench.target]]\nname = \"b\"\n",
+        )
+        .unwrap();
+        let err = load(dir.path(), None).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("cannot set both"), "{err}");
+
+        // Duplicate [[bench.target]] names
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[[bench.target]]\nname = \"dup\"\n[[bench.target]]\nname = \"dup\"\n",
+        )
+        .unwrap();
+        let err = load(dir.path(), None).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("duplicate"), "{err}");
+
+        // Both target and command
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[[bench.target]]\nname = \"both\"\ntarget = \"exe\"\ncommand = [\"sh\", \"x.sh\"]\n",
+        )
+        .unwrap();
+        let err = load(dir.path(), None).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(
+            err.to_string().contains("both 'target' and 'command'"),
+            "{err}"
+        );
+
+        // skip_build = true with CMake target
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[bench]\nskip_build = true\n[[bench.target]]\nname = \"cmake_exe\"\n",
+        )
+        .unwrap();
+        let err = load(dir.path(), None).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("skip_build"), "{err}");
+
+        // skip_build = true with external command succeeds
+        fs::write(
+            dir.path().join(FILE_NAME),
+            "[bench]\nskip_build = true\n[[bench.target]]\nname = \"s\"\ncommand = [\"sh\", \"b.sh\"]\nharness = \"custom\"\n",
+        )
+        .unwrap();
+        assert!(load(dir.path(), None).unwrap().bench.skip_build);
     }
 }

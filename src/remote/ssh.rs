@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::analyzers::failure;
-use crate::bench::run::Options as BenchRunOptions;
+use crate::bench::run::{Invocation, Options as BenchRunOptions};
 use crate::config::RemoteConfig;
 use crate::error::{Error, Result};
 use crate::exec::{Cmd, Output, Runner};
@@ -234,6 +234,60 @@ impl<'a> SshSession<'a> {
         if !out.success() {
             return Err(Error::Environment(format!(
                 "remote benchmark executable {exe_name} on {} failed: {}",
+                self.host,
+                failure(&out)
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Executes a staged benchmark binary with an arbitrary rendered [`Invocation`] (args + env).
+    ///
+    /// When `remote_out` is `Some(path)`, stdout of the benchmark is discarded and the contents of
+    /// `path` are printed and removed once the benchmark exits 0.
+    pub fn run_bench_command(
+        &self,
+        remote_subdir: &str,
+        target_name: &str,
+        inv: &Invocation,
+        remote_out: Option<&str>,
+    ) -> Result<String> {
+        let mut argv = Vec::with_capacity(1 + inv.args.len());
+        argv.push(inv.program.clone());
+        argv.extend(inv.args.iter().cloned());
+
+        let mut env_prefix = String::new();
+        for (k, v) in &inv.env {
+            let _ = write!(&mut env_prefix, " {k}={}", shell_quote(v));
+        }
+
+        let cmd_str = shell_join(&argv);
+        let inner = match remote_out {
+            Some(out_path) => format!(
+                "cd {} && LD_LIBRARY_PATH={}:$LD_LIBRARY_PATH{env_prefix} {cmd_str} >/dev/null && cat {} && rm -f {}",
+                shell_quote(remote_subdir),
+                shell_quote(remote_subdir),
+                shell_quote(out_path),
+                shell_quote(out_path),
+            ),
+            None => format!(
+                "cd {} && LD_LIBRARY_PATH={}:$LD_LIBRARY_PATH{env_prefix} {cmd_str}",
+                shell_quote(remote_subdir),
+                shell_quote(remote_subdir),
+            ),
+        };
+        let lock_file = format!("{}/temper.lock", self.remote_root);
+        let remote_cmd = format!(
+            "if command -v flock >/dev/null 2>&1; then flock -w {FLOCK_WAIT_SECS} {} sh -c {}; else {}; fi",
+            shell_quote(&lock_file),
+            shell_quote(&inner),
+            inner
+        );
+
+        let out = self.exec(&remote_cmd)?;
+        if !out.success() {
+            return Err(Error::Environment(format!(
+                "remote benchmark executable {target_name} on {} failed: {}",
                 self.host,
                 failure(&out)
             )));
@@ -480,5 +534,56 @@ mod tests {
         assert!(cmds[6].args.last().unwrap().starts_with("rm -rf "));
         assert!(cmds[7].ignore_interrupt);
         assert!(cmds[7].args.iter().any(|a| a == "exit"));
+    }
+
+    #[test]
+    fn run_bench_command_handles_env_and_remote_out_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let cfg = RemoteConfig {
+            host: "pi@board".into(),
+            preset: None,
+            toolchain_file: None,
+            cmake_args: vec![],
+            remote_dir: "/tmp/temper".into(),
+            cpu: None,
+            stage_files: vec![],
+            ssh_options: vec![],
+        };
+        let ok = |stdout: &str| {
+            Ok(Output {
+                status: Some(0),
+                stdout: stdout.as_bytes().to_vec(),
+                ..Default::default()
+            })
+        };
+        let runner = FakeRunner::new([
+            ok(""),
+            ok(""),
+            ok(r#"[{"name":"x","time_ns":10.0}]"#),
+            ok(""),
+        ]);
+        {
+            let session = SshSession::connect(&runner, "rpi4", &cfg, cwd).unwrap();
+            let inv = Invocation {
+                program: "/tmp/temper/head/my_bench".into(),
+                args: vec!["--out".into(), "/tmp/temper/head/out.json".into()],
+                env: vec![("TEMPER_REPETITIONS".into(), "3".into())],
+            };
+            let out = session
+                .run_bench_command(
+                    "/tmp/temper/head",
+                    "my_bench",
+                    &inv,
+                    Some("/tmp/temper/head/out.json"),
+                )
+                .unwrap();
+            assert_eq!(out, r#"[{"name":"x","time_ns":10.0}]"#);
+        }
+        let cmds = runner.calls();
+        let bench_cmd = cmds[2].args.last().unwrap();
+        assert!(bench_cmd.contains("TEMPER_REPETITIONS=3"), "{bench_cmd}");
+        assert!(bench_cmd.contains(">/dev/null && cat"), "{bench_cmd}");
+        assert!(bench_cmd.contains("rm -f"), "{bench_cmd}");
     }
 }

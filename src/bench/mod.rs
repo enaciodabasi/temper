@@ -4,6 +4,7 @@
 pub mod compare;
 pub mod discover;
 pub mod noise;
+pub mod parse;
 pub mod run;
 pub mod stats;
 pub mod worktree;

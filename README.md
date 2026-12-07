@@ -10,9 +10,10 @@ in one CLI binary (GPL-3.0-only).
   fingerprint findings, apply `.temper/baseline.json`, and emit SARIF 2.1.0 + JSON/Markdown reports.
 - **`dynamic`**: build and run CTest under `asan-ubsan`, `tsan`, and `coverage` (GCC `gcov` or
   LLVM `llvm-cov`), classify sanitizer logs, and gate on defects or minimum line coverage.
-- **`bench`**: discover and run Google Benchmark executables, probe CPU noise, optionally pin to a
-  CPU, and compare `--base REF` against the working tree or `--head REF` in temporary git worktrees
-  using a two-sided Mann-Whitney U test.
+- **`bench`**: discover and run benchmark executables or custom commands (Google Benchmark, Catch2,
+  nanobench, or custom temper JSON), probe CPU noise, optionally pin to a CPU, and compare
+  `--base REF` against the working tree or `--head REF` in temporary git worktrees using a
+  two-sided Mann-Whitney U test.
 - **`size`**: build Release binaries, measure `.text`/`.rodata`/`.data`/`.bss`, stripped size, and
   demangled top symbols (`llvm-size`/`size`, `llvm-nm`/`nm`, `llvm-strip`/`strip`), and gate
   regressions or template bloat against `--base REF` or `max_bytes`.
@@ -170,19 +171,32 @@ temper dynamic --profiles asan-ubsan,coverage --remote rpi4
 
 ### `temper bench`
 
-Builds the `bench` (`Release`) profile, discovers Google Benchmark executables via the CMake File
-API (or uses `bench.targets`), probes CPU governor/boost/load, and writes `<out>/bench/report.json`
-and `<out>/bench/report.md`.
+Builds the `bench` (`Release`) profile (unless `bench.skip_build = true`), runs benchmark targets,
+probes CPU governor/boost/load, and writes `<out>/bench/report.json` and `<out>/bench/report.md`.
 
+- **Harnesses**: auto-discovers Google Benchmark executables via the CMake File API (or uses
+  `bench.targets`), or configure per-target harnesses with `[[bench.target]]` (which replaces
+  auto-discovery):
+  - `google-benchmark` (default): `--benchmark_format=json` / `--benchmark_out`.
+  - `catch2`: Catch2 v2/v3 `--reporter xml --out <file>` (defaults to `repeat = "external"`).
+  - `nanobench`: parses `ankerl::nanobench::templates::json()` from stdout or file.
+  - `custom`: parses simple temper JSON (`{"version": "...", "benchmarks": [...]}` or bare `[...]`,
+    where each entry has `"name"` and `"time_ns"`, `"samples_ns"`, or `"time"`/`"samples"` with
+    optional `"unit": "ns"|"us"|"ms"|"s"`).
+  - External commands/scripts (`command = [...]`) can be used instead of CMake targets (and paired
+    with `bench.skip_build = true` to skip CMake builds). Placeholders `{repetitions}`, `{filter}`,
+    `{out}`, `{build_dir}`, `{source_dir}` and env vars `TEMPER_REPETITIONS`, `TEMPER_FILTER`,
+    `TEMPER_OUT`, `TEMPER_BUILD_DIR`, `TEMPER_SOURCE_DIR` are supported.
 - Without `--base`: runs the head side once and reports median and CV per benchmark (no gate).
 - With `--base REF`: checks out `REF` (and optional `--head REF`) in detached worktrees, runs
   alternating rounds, computes two-sided Mann-Whitney U p-values, lists added/removed benchmarks
   without gating on them, and fails the gate on any regression.
 - With `--remote NAME[,NAME...]`: cross-compiles locally using `[remotes.<NAME>]` overrides,
-  stages binaries (and in-tree shared libraries) once over multiplexed SSH, runs rounds on the
+  stages CMake binaries (and in-tree shared libraries) once over multiplexed SSH, runs rounds on the
   target board with board locking and thermal/frequency checks, and cleans up the remote staging
   directory on exit or `SIGINT`/`SIGTERM`. Pass multiple comma-separated targets (including
-  `local`) for a cross-architecture matrix report.
+  `local`) for a cross-architecture matrix report. External `command` targets are rejected with
+  `--remote`.
 
 ```sh
 temper bench --filter BM_Sum
@@ -325,12 +339,29 @@ test_timeout_s = 300                 # per-test timeout in seconds
 valgrind_args = []                   # extra arguments passed to valgrind
 
 [bench]
-targets = []                # empty = auto-discover executables linking benchmark
-repetitions = 10            # --benchmark_repetitions per round
+targets = []                # empty = auto-discover executables linking benchmark (mutually exclusive with [[bench.target]])
+skip_build = false          # true = skip CMake configure/build (requires all [[bench.target]] entries to use `command`)
+repetitions = 10            # repetitions per round (internal or external)
 rounds = 3                  # alternating rounds for --base comparison
 alpha = 0.05                # Mann-Whitney U significance level
 threshold_pct = 5.0         # minimum relative delta (%) to classify
 # cpu = 0                   # optional CPU index for taskset -c pinning
+
+# Per-target harness configuration (replaces auto-discovery when present):
+# [[bench.target]]
+# name = "my_catch2_bench"              # unique display/log name (and default CMake target)
+# target = "my_catch2_exe"              # optional CMake target override (mutually exclusive with `command`)
+# harness = "catch2"                    # "google-benchmark" (default) | "catch2" | "nanobench" | "custom"
+# args = ["--benchmark-samples", "50"]  # supports {repetitions}, {out}, {build_dir}, {source_dir}
+# filter_args = ["--filter", "{filter}"]# appended only when --filter is passed
+# env = { MODE = "fast" }               # extra env vars (TEMPER_* are always injected)
+# output = "file"                       # "stdout" | "file" (defaults: file for gbench/catch2, stdout for nanobench/custom)
+# repeat = "external"                   # "internal" | "external" (defaults: external for catch2, internal for others)
+#
+# [[bench.target]]
+# name = "custom_script"
+# command = ["python3", "bench/run.py"] # external command (local-only; rejected with --remote)
+# harness = "custom"
 
 [size]
 targets = []                # empty = auto-discover executables (and shared libraries)
@@ -423,7 +454,7 @@ When `GITHUB_STEP_SUMMARY` is set, `temper` appends `report.md` to it automatica
 
 - Coverage supports GCC (`--coverage` + `gcov`) and Clang (`-fprofile-instr-generate` +
   `llvm-profdata` + `llvm-cov`); other compilers skip the coverage profile.
-- Only Google Benchmark JSON harnesses are supported (not nanobench).
+- External `command` benchmark targets are local-only (not supported with `--remote`).
 - Fuzzing, Bazel/Meson, HTML reports, and LLM triage are out of scope.
 - MSan on complex C++ standard-library calls requires an MSan-instrumented `libc++` (passed via
   `project.cmake_args`) to avoid false positives.

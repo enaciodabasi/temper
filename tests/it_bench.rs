@@ -490,3 +490,205 @@ cp -r -p $srcs \"$dest\"
     assert!(md.contains("## Cross-target comparison"), "{md}");
     assert!(md.contains(r"BM\_Sum/64"), "{md}");
 }
+
+#[test]
+fn custom_harnesses_skip_build_and_external_repeat_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.20)\nproject(custom_bench_test)\n",
+    )
+    .unwrap();
+
+    // Custom JSON harness (stdout, internal repetitions via TEMPER_REPETITIONS + filter_args).
+    fs::write(
+        root.join("custom_bench.sh"),
+        r#"#!/bin/sh
+echo '{"version":"1.0","benchmarks":[{"name":"custom/parse","samples_ns":[100.0,110.0,105.0]}]}'
+"#,
+    )
+    .unwrap();
+
+    // Catch2 XML harness (file output via --out, external repetitions).
+    fs::write(
+        root.join("catch2_bench.sh"),
+        r#"#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--out" ]; then out="$2"; shift 2; else shift; fi
+done
+cat > "$out" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<Catch2TestRun name="catch" catch2-version="3.7.1">
+  <TestCase name="suite">
+    <BenchmarkResults name="catch/sort" samples="10">
+      <mean value="250.0"/>
+    </BenchmarkResults>
+  </TestCase>
+</Catch2TestRun>
+EOF
+"#,
+    )
+    .unwrap();
+
+    // nanobench JSON harness (stdout, internal measurements).
+    fs::write(
+        root.join("nano_bench.sh"),
+        r#"#!/bin/sh
+echo '{"results":[{"name":"nano/hash","batch":1,"measurements":[{"iterations":1000,"elapsed":0.0005},{"iterations":1000,"elapsed":0.0006}]}]}'
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("temper.toml"),
+        r#"
+[bench]
+skip_build = true
+repetitions = 3
+
+[[bench.target]]
+name = "custom_suite"
+command = ["/bin/sh", "custom_bench.sh"]
+harness = "custom"
+filter_args = ["--filter", "{filter}"]
+
+[[bench.target]]
+name = "catch2_suite"
+command = ["/bin/sh", "catch2_bench.sh"]
+harness = "catch2"
+
+[[bench.target]]
+name = "nano_suite"
+command = ["/bin/sh", "nano_bench.sh"]
+harness = "nanobench"
+"#,
+    )
+    .unwrap();
+
+    let out = temper(root, &["bench"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+
+    let text = fs::read_to_string(root.join(".temper/out/bench/report.json")).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["verdict"], "pass", "{report:#}");
+    let benches = report["benchmarks"].as_array().unwrap();
+    assert_eq!(benches.len(), 3, "{report:#}");
+    assert_eq!(benches[0]["name"], "catch/sort");
+    assert_eq!(benches[0]["repetitions"], 3);
+    assert_eq!(benches[1]["name"], "custom/parse");
+    assert_eq!(benches[1]["repetitions"], 3);
+    assert_eq!(benches[2]["name"], "nano/hash");
+    assert_eq!(benches[2]["repetitions"], 2);
+}
+
+#[test]
+fn remote_rejects_external_command_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.20)\nproject(remote_reject_test)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        r#"
+[remotes.board]
+host = "pi@board"
+
+[bench]
+skip_build = true
+
+[[bench.target]]
+name = "ext_script"
+command = ["/bin/sh", "bench.sh"]
+harness = "custom"
+"#,
+    )
+    .unwrap();
+
+    let out = temper(root, &["bench", "--remote", "board"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("external 'command'"), "stderr: {stderr}");
+}
+
+#[test]
+fn custom_harness_compare_with_skip_build_detects_regression() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    git(&["init", "-b", "main"]);
+    fs::write(
+        root.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.20)\nproject(custom_compare_test)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("temper.toml"),
+        r#"
+[bench]
+skip_build = true
+repetitions = 5
+rounds = 2
+
+[[bench.target]]
+name = "custom_suite"
+command = ["/bin/sh", "bench.sh"]
+harness = "custom"
+"#,
+    )
+    .unwrap();
+    // Base commit: fast (~100 ns)
+    fs::write(
+        root.join("bench.sh"),
+        r#"#!/bin/sh
+echo '[{"name":"op","samples_ns":[100,101,99,100,102]}]'
+"#,
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "base"]);
+
+    // Head commit: 2x slower (~200 ns)
+    fs::write(
+        root.join("bench.sh"),
+        r#"#!/bin/sh
+echo '[{"name":"op","samples_ns":[200,202,198,201,199]}]'
+"#,
+    )
+    .unwrap();
+    git(&["add", "bench.sh"]);
+    git(&["commit", "-m", "head"]);
+
+    let out = temper(root, &["bench", "--base", "HEAD~1"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+
+    let text = fs::read_to_string(root.join(".temper/out/bench/report.json")).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["verdict"], "fail", "{report:#}");
+    let cmp = report["comparison"].as_array().unwrap();
+    assert_eq!(cmp.len(), 1);
+    assert_eq!(cmp[0]["benchmark"], "op");
+    assert_eq!(cmp[0]["class"], "regression");
+}

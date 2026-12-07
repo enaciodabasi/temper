@@ -79,7 +79,14 @@ pub fn run(
             "dynamic",
             with_launcher(toolchain::dynamic_needs(&config.dynamic.profiles)),
         ),
-        ("bench", with_launcher(toolchain::bench_needs())),
+        (
+            "bench",
+            if config.bench.skip_build {
+                toolchain::bench_needs(true, false)
+            } else {
+                with_launcher(toolchain::bench_needs(false, false))
+            },
+        ),
         ("size", with_launcher(toolchain::size_needs(false))),
         ("abi", with_launcher(toolchain::abi_needs(false))),
         ("build-time", toolchain::build_time_needs(false)),

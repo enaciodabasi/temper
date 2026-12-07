@@ -343,8 +343,10 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 return Err(Error::Usage("--head requires --base".into()));
             }
             let targets = resolve_bench_targets(&config, remote)?;
-            let mut needs = toolchain::bench_needs();
-            needs.extend(toolchain::launcher_need(&config.project));
+            let mut needs = toolchain::bench_needs(config.bench.skip_build, base.is_some());
+            if !config.bench.skip_build {
+                needs.extend(toolchain::launcher_need(&config.project));
+            }
             let probes = toolchain::require(&runner, &project.root, "bench", &needs)?;
             let opts = cmd::bench::Options {
                 base: base.as_deref(),
@@ -501,7 +503,10 @@ pub fn run(cli: &Cli) -> Result<Verdict> {
                 needs.extend(toolchain::build_time_needs(base.is_some()));
             }
             if run_bench {
-                needs.extend(toolchain::bench_needs());
+                needs.extend(toolchain::bench_needs(
+                    config.bench.skip_build,
+                    base.is_some(),
+                ));
             }
             needs.extend(toolchain::launcher_need(&config.project));
             let probes = toolchain::require(&runner, &project.root, "check", &needs)?;

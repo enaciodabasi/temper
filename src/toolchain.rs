@@ -213,8 +213,16 @@ pub fn dynamic_needs(profiles: &[DynamicProfile]) -> Vec<Need> {
     needs
 }
 
-pub fn bench_needs() -> Vec<Need> {
-    vec![Need::One(Tool::Cmake), Need::One(Tool::Git)]
+pub fn bench_needs(skip_build: bool, compare: bool) -> Vec<Need> {
+    if skip_build {
+        if compare {
+            vec![Need::One(Tool::Git)]
+        } else {
+            Vec::new()
+        }
+    } else {
+        vec![Need::One(Tool::Cmake), Need::One(Tool::Git)]
+    }
 }
 
 pub fn size_needs(compare: bool) -> Vec<Need> {
